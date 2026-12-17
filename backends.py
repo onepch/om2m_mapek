@@ -1,0 +1,102 @@
+"""CSE 容量模型，以及（選用的）真實 OM2M HTTP 呼叫。"""
+import asyncio
+import base64
+import urllib.error
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from xml.sax.saxutils import escape
+
+NS = 'xmlns:m2m="http://www.onem2m.org/xml/protocols"'
+
+
+class CapacityModel:
+    """固定 worker 數 + 有限佇列。過載時排隊變長、最後被拒絕。"""
+
+    def __init__(self, workers, service_time, queue_limit):
+        self.workers = workers
+        self.service_time = service_time
+        self.queue_limit = queue_limit
+        self.slots = asyncio.Semaphore(workers)
+        self.busy = 0
+        self.queued = 0
+        self._area = 0.0  # busy 對時間的積分
+        self._last = self._mark = asyncio.get_running_loop().time()
+
+    def _set_busy(self, delta):
+        now = asyncio.get_running_loop().time()
+        self._area += self.busy * (now - self._last)
+        self._last = now
+        self.busy += delta
+
+    def take_utilization(self):
+        """回傳上次呼叫到現在的平均使用率 0~1（即「模擬 CPU」）。"""
+        self._set_busy(0)
+        span = self._last - self._mark
+        util = self._area / (span * self.workers) if span > 0 else 0.0
+        self._area, self._mark = 0.0, self._last
+        return util
+
+    async def process(self):
+        """佔用一個 worker 做完服務時間；佇列滿回傳 False。"""
+        if self.busy >= self.workers and self.queued >= self.queue_limit:
+            return False
+        self.queued += 1
+        try:
+            await self.slots.acquire()
+        finally:
+            self.queued -= 1
+        self._set_busy(+1)
+        try:
+            await asyncio.sleep(self.service_time)
+        finally:
+            self._set_busy(-1)
+            self.slots.release()
+        return True
+
+
+class OM2MClient:
+    """對一個 CSE 建立資源並寫入 contentInstance（僅用標準函式庫）。"""
+
+    pool = ThreadPoolExecutor(max_workers=64)  # 固定大小，不隨 CPU 核心數改變
+
+    def __init__(self, base_url, cse_id, cse_name, timeout):
+        self.root = f"{base_url}/~/{cse_id}/{cse_name}"
+        self.timeout = timeout
+
+    def _post(self, url, ty, body):
+        auth = "admin:admin"
+        request = urllib.request.Request(url, data=body.encode(), method="POST", headers={
+            "X-M2M-Origin": auth,
+            "Authorization": "Basic " + base64.b64encode(auth.encode()).decode(),
+            "Content-Type": f"application/xml;ty={ty}",
+            "Accept": "application/xml",
+        })
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                return response.status
+        except urllib.error.HTTPError as error:
+            return error.code
+        except OSError:  # 連線失敗或逾時
+            return 0
+
+    def setup(self):
+        """建立 AE 與兩個 container；409 代表已存在。"""
+        steps = [
+            (self.root, 2, f'<m2m:ae {NS} rn="LOADTEST"><api>app.loadtest</api>'
+                           '<rr>false</rr></m2m:ae>'),
+        ]
+        for name in ("low", "high"):
+            steps.append((f"{self.root}/LOADTEST", 3,
+                          f'<m2m:cnt {NS} rn="{name}"><mni>1000</mni></m2m:cnt>'))
+        for url, ty, body in steps:
+            status = self._post(url, ty, body)
+            if status not in (201, 409):
+                raise RuntimeError(f"建立資源失敗 HTTP {status}: {url}")
+
+    async def write(self, priority, value):
+        body = (f"<m2m:cin {NS}><cnf>text/plain:0</cnf>"
+                f"<con>{escape(value)}</con></m2m:cin>")
+        url = f"{self.root}/LOADTEST/{priority}"
+        loop = asyncio.get_running_loop()
+        status = await loop.run_in_executor(self.pool, self._post, url, 4, body)
+        return status == 201

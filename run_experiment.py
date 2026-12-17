@@ -1,0 +1,159 @@
+"""執行一次實驗。預設是純模擬（虛擬時間，結果與主機性能無關）。"""
+import argparse
+import asyncio
+import csv
+import os
+from pathlib import Path
+
+import config as C
+from backends import CapacityModel, OM2MClient
+from controller import Controller
+from workload import build_schedule, total_duration
+
+
+class VirtualClockLoop(asyncio.SelectorEventLoop):
+    """虛擬時鐘：需要等待時直接把時間往前撥。
+
+    注意：用到 asyncio 的內部屬性 _selector（已在 CPython 上使用此做法，
+    未來 Python 版本若改動內部實作，這裡需跟著調整）。
+    """
+
+    def __init__(self):
+        super().__init__()
+        self._virtual_now = 0.0
+        real_select = self._selector.select
+
+        def select(timeout=None):
+            if timeout and timeout > 0:
+                self._virtual_now += timeout
+            return real_select(0)
+
+        self._selector.select = select
+
+    def time(self):
+        return self._virtual_now
+
+
+def process_cpu_seconds(pid):
+    """讀 /proc 取得行程累計 CPU 秒數（僅 Linux / WSL）。"""
+    fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+    return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+
+
+async def run(args):
+    loop = asyncio.get_running_loop()
+    local = CapacityModel(C.LOCAL_WORKERS, C.SERVICE_TIME, C.QUEUE_LIMIT)
+    cloud = CapacityModel(C.CLOUD_WORKERS, C.SERVICE_TIME, C.QUEUE_LIMIT)
+    clients = {}
+    if args.backend == "om2m":
+        clients = {
+            "local": OM2MClient(args.mn_url, args.mn_id, args.mn_name, C.CLIENT_TIMEOUT),
+            "cloud": OM2MClient(args.in_url, args.in_id, args.in_name, C.CLIENT_TIMEOUT),
+        }
+        for client in clients.values():
+            client.setup()
+
+    controller = Controller(args.mode)
+    requests, samples = [], []
+    arrivals = {"low": 0, "high": 0}
+    start = loop.time()
+
+    async def serve(route, priority):
+        if route == "cloud":
+            await asyncio.sleep(C.CLOUD_NET_DELAY)
+        model = local if route == "local" else cloud
+        if not await model.process():
+            return "rejected"
+        # 真實寫入放在 worker 之外，容量模型才不受主機快慢影響
+        if clients and not await clients[route].write(priority, "23.5"):
+            return "error"
+        return "ok"
+
+    async def send(phase, priority):
+        sent = loop.time()
+        arrivals[priority] += 1
+        route, level = controller.route(priority), controller.level
+        try:
+            status = await asyncio.wait_for(serve(route, priority), C.CLIENT_TIMEOUT)
+        except asyncio.TimeoutError:
+            status = "timeout"
+        requests.append([round(sent - start, 4), phase, priority, route, level,
+                         status, round((loop.time() - sent) * 1000, 2)])
+
+    async def monitor():
+        last_time = loop.time()
+        last_cpu = process_cpu_seconds(args.mn_pid) if args.mn_pid else 0.0
+        tick = 0
+        while loop.time() - start < total_duration():
+            tick += 1
+            await asyncio.sleep(max(0, start + tick * C.SAMPLE_INTERVAL - loop.time()))
+            now = loop.time()
+            span, last_time = now - last_time, now
+            # 需求指標：所有進入閘道的請求，不受卸載與否影響
+            capacity = C.LOCAL_WORKERS / C.SERVICE_TIME
+            rho_total = (arrivals["low"] + arrivals["high"]) / span / capacity
+            rho_high = arrivals["high"] / span / capacity
+            arrivals.update(low=0, high=0)
+            queued = local.queued
+            level = controller.update(now - start, rho_total, rho_high, queued)
+            real_cpu = ""
+            if args.mn_pid:
+                cpu = process_cpu_seconds(args.mn_pid)
+                real_cpu = round((cpu - last_cpu) / span * 100, 1)
+                last_cpu = cpu
+            samples.append([round(now - start, 2), level, round(rho_total, 3),
+                            round(rho_high, 3), queued,
+                            round(local.take_utilization() * 100, 1),
+                            round(cloud.take_utilization() * 100, 1), real_cpu])
+
+    monitor_task = asyncio.create_task(monitor())
+    tasks = []
+    for at, phase, priority in build_schedule(args.seed):
+        await asyncio.sleep(max(0, start + at - loop.time()))
+        tasks.append(asyncio.create_task(send(phase, priority)))
+    await asyncio.gather(*tasks, monitor_task)
+    return requests, samples
+
+
+def write_csv(path, header, rows):
+    with open(path, "w", newline="", encoding="utf-8") as file:
+        writer = csv.writer(file)
+        writer.writerow(header)
+        writer.writerows(rows)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--mode", choices=["baseline", "naive", "mapek"], required=True)
+    parser.add_argument("--backend", choices=["sim", "om2m"], default="sim")
+    parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--out", default="results")
+    parser.add_argument("--mn-url", default="http://127.0.0.1:8282")
+    parser.add_argument("--mn-id", default="mn-cse")
+    parser.add_argument("--mn-name", default="mn-name")
+    parser.add_argument("--in-url", default="http://127.0.0.1:8080")
+    parser.add_argument("--in-id", default="in-cse")
+    parser.add_argument("--in-name", default="in-name")
+    parser.add_argument("--mn-pid", type=int, help="MN-CSE 的 Java PID（記錄真實 CPU）")
+    args = parser.parse_args()
+
+    loop = VirtualClockLoop() if args.backend == "sim" else asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    try:
+        requests, samples = loop.run_until_complete(run(args))
+    finally:
+        loop.close()
+
+    folder = Path(args.out) / f"{args.backend}_seed{args.seed}" / args.mode
+    folder.mkdir(parents=True, exist_ok=True)
+    write_csv(folder / "requests.csv",
+              ["t", "phase", "priority", "route", "level", "status", "rtt_ms"],
+              sorted(requests))
+    write_csv(folder / "samples.csv",
+              ["t", "level", "rho_total", "rho_high", "local_queue",
+               "local_cpu_pct", "cloud_cpu_pct", "mn_real_cpu_pct"], samples)
+    print(f"完成：{len(requests)} 筆請求 → {folder}")
+
+
+if __name__ == "__main__":
+    main()
