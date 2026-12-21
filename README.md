@@ -97,13 +97,13 @@ python3 --version        # Ubuntu 22.04 預期是 3.10.x
 ```
 
 #### A3. 複製並解壓縮專案
-假設 `om2m-offload.zip` 在 Windows 的「下載」資料夾：
+假設 `om2m_mapek.zip` 在 Windows 的「下載」資料夾：
 ```bash
 ls /mnt/c/Users/                 # 查出您的 Windows 帳號資料夾名稱
-cp /mnt/c/Users/<帳號>/Downloads/om2m-offload.zip ~/
+cp /mnt/c/Users/<帳號>/Downloads/om2m_mapek.zip ~/
 cd ~
-unzip om2m-offload.zip
-cd om2m-offload
+unzip om2m_mapek.zip
+cd om2m_mapek
 ls
 ```
 預期看到 `README.md`、`config.py`、`run_experiment.py`、`dashboard.py` 等檔案。之後的 `python3` 指令都要在這個資料夾內執行。
@@ -127,7 +127,7 @@ python3 report.py results/sim_seed1
 python3 dashboard.py results/sim_seed1
 cd results/sim_seed1
 explorer.exe .
-cd ~/om2m-offload
+cd ~/om2m_mapek
 ```
 在跳出的檔案總管中，雙擊 `dashboard.html`（動態圖）或 `compare.png`（靜態比較圖）。
 
@@ -148,7 +148,7 @@ java -version                             # 預期版本字串以 1.8 開頭
 ```
 
 #### B2. 下載 OM2M
-1. 用 Windows 瀏覽器開啟 https://wiki.eclipse.org/OM2M/Download 。
+1. 用 Windows 瀏覽器開啟 https://gitlab.eclipse.org/eclipse/om2m/om2m/-/releases 。
 2. 下載正式版（本文件撰寫時，頁面列出的最新正式版是 v1.4.1）。請下載可執行版本，不是原始碼。
 3. 解壓縮到 WSL 家目錄：
 ```bash
@@ -226,7 +226,7 @@ ss -ltnp | grep 8282
 #### B7. 執行實驗
 在終端機 3：
 ```bash
-cd ~/om2m-offload
+cd ~/om2m_mapek
 python3 run_experiment.py --backend om2m --mode baseline --seed 1 --mn-pid <PID>
 ```
 每個模式約需 100 秒，期間沒有進度訊息是正常的。接著依 5.4 重啟兩個 CSE，改跑 `naive`，再重啟一次跑 `mapek`。
@@ -242,7 +242,7 @@ python3 dashboard.py results/om2m_seed1
 
 | 現象 | 處理方式 |
 |---|---|
-| `can't open file ... run_experiment.py` | 不在專案資料夾，先 `cd ~/om2m-offload`。 |
+| `can't open file ... run_experiment.py` | 不在專案資料夾，先 `cd ~/om2m_mapek`。 |
 | `report.py` 顯示「未安裝 matplotlib」 | `sudo apt install -y python3-matplotlib` |
 | `report.py` 顯示「找不到任何結果」 | 確認已跑過 A4，且路徑與 `--seed`、`--backend` 相符。 |
 | `curl` 顯示 `Connection refused` | CSE 尚未啟動完成，或 port 設定不同。用 `ss -ltnp` 檢查。 |
