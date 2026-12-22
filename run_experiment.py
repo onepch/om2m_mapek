@@ -9,7 +9,8 @@ import config as C
 from backends import CapacityModel, OM2MClient
 from controller import Controller
 from workload import build_schedule, total_duration
-
+import time
+from monitor import QoSMonitor, process_ram_mb
 
 class VirtualClockLoop(asyncio.SelectorEventLoop):
     """虛擬時鐘：需要等待時直接把時間往前撥。
@@ -58,6 +59,9 @@ async def run(args):
     arrivals = {"low": 0, "high": 0}
     start = loop.time()
 
+    qos_monitor = QoSMonitor(window_seconds=5.0)
+    qos_monitor.started_at = start
+
     async def serve(route, priority):
         if route == "cloud":
             await asyncio.sleep(C.CLOUD_NET_DELAY)
@@ -77,8 +81,13 @@ async def run(args):
             status = await asyncio.wait_for(serve(route, priority), C.CLIENT_TIMEOUT)
         except asyncio.TimeoutError:
             status = "timeout"
+        finished = loop.time()
+        rtt_ms = (finished - sent) * 1000
+
         requests.append([round(sent - start, 4), phase, priority, route, level,
-                         status, round((loop.time() - sent) * 1000, 2)])
+                         status,  round(rtt_ms, 2)])
+
+        qos_monitor.record(finished, route, status, rtt_ms)
 
     async def monitor():
         last_time = loop.time()
@@ -97,14 +106,39 @@ async def run(args):
             queued = local.queued
             level = controller.update(now - start, rho_total, rho_high, queued)
             real_cpu = ""
+            real_ram_mb = ""
+            real_ram_pct = ""
             if args.mn_pid:
                 cpu = process_cpu_seconds(args.mn_pid)
                 real_cpu = round((cpu - last_cpu) / span * 100, 1)
                 last_cpu = cpu
-            samples.append([round(now - start, 2), level, round(rho_total, 3),
-                            round(rho_high, 3), queued,
-                            round(local.take_utilization() * 100, 1),
-                            round(cloud.take_utilization() * 100, 1), real_cpu])
+
+                real_ram_mb = process_ram_mb(args.mn_pid)
+
+                if args.mn_ram_mb:
+                     real_ram_pct = round(
+                        real_ram_mb / args.mn_ram_mb * 100, 2
+                     )
+
+            qos = qos_monitor.snapshot(now)
+            samples.append([
+                round(now - start, 2),
+                level,
+                round(rho_total, 3),
+                round(rho_high, 3),
+                queued,
+                round(local.take_utilization() * 100, 1),
+                round(cloud.take_utilization() * 100, 1),
+                real_cpu,
+                time.time() if args.backend == "om2m" else "",
+                real_ram_mb,
+                real_ram_pct,
+                qos["completed"],
+                qos["successful"],
+                qos["rtt_ms"],
+                qos["success_rate_pct"],
+                qos["throughput_rps"]
+            ])
 
     monitor_task = asyncio.create_task(monitor())
     tasks = []
@@ -135,7 +169,18 @@ def main():
     parser.add_argument("--in-id", default="in-cse")
     parser.add_argument("--in-name", default="in-name")
     parser.add_argument("--mn-pid", type=int, help="MN-CSE 的 Java PID（記錄真實 CPU）")
+    parser.add_argument(
+        "--mn-ram-mb",
+        type=float,
+        default=None,
+        help="MN-CSE memory reference capacity in MiB"
+    )
     args = parser.parse_args()
+    if args.mn_ram_mb is not None and args.mn_ram_mb <= 0:
+        parser.error("--mn-ram-mb must be positive")
+
+    if args.backend == "sim" and args.mn_pid:
+        parser.error("--mn-pid requires --backend om2m")
 
     loop = VirtualClockLoop() if args.backend == "sim" else asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
@@ -151,7 +196,10 @@ def main():
               sorted(requests))
     write_csv(folder / "samples.csv",
               ["t", "level", "rho_total", "rho_high", "local_queue",
-               "local_cpu_pct", "cloud_cpu_pct", "mn_real_cpu_pct"], samples)
+               "local_cpu_pct", "cloud_cpu_pct", "mn_real_cpu_pct",
+               "timestamp", "mn_real_ram_mb", "mn_real_ram_pct",
+               "local_completed", "local_successful", "local_rtt_ms",
+               "local_success_rate_pct", "local_throughput_rps"], samples)
     print(f"完成：{len(requests)} 筆請求 → {folder}")
 
 
