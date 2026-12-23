@@ -11,6 +11,8 @@ from controller import Controller
 from workload import build_schedule, total_duration
 import time
 from monitor import QoSMonitor, process_ram_mb
+import math
+from online_shadow import OnlineShadow, SHADOW_FIELDS
 
 class VirtualClockLoop(asyncio.SelectorEventLoop):
     """虛擬時鐘：需要等待時直接把時間往前撥。
@@ -73,7 +75,7 @@ async def collect_probes(client, controller, start, probes):
         while next_at <= finished:
             next_at += interval
 
-async def run(args, probes=None):
+async def run(args, probes=None, shadow=None):
     loop = asyncio.get_running_loop()
     local = CapacityModel(C.LOCAL_WORKERS, C.SERVICE_TIME, C.QUEUE_LIMIT)
     cloud = CapacityModel(C.CLOUD_WORKERS, C.SERVICE_TIME, C.QUEUE_LIMIT)
@@ -153,6 +155,21 @@ async def run(args, probes=None):
                      )
 
             qos = qos_monitor.snapshot(now)
+            timestamp = (
+                time.time() if args.backend == "om2m" else ""
+            )
+
+            if shadow is not None:
+                shadow.submit({
+                    "t": round(now - start, 2),
+                    "level": level,
+                    "timestamp": timestamp,
+                    "mn_real_cpu_pct": real_cpu,
+                    "mn_real_ram_mb": real_ram_mb,
+                    "local_rtt_ms": qos["rtt_ms"],
+                    "local_success_rate_pct": qos["success_rate_pct"],
+                   "local_throughput_rps": qos["throughput_rps"],
+                })
             samples.append([
                 round(now - start, 2),
                 level,
@@ -162,7 +179,7 @@ async def run(args, probes=None):
                 round(local.take_utilization() * 100, 1),
                 round(cloud.take_utilization() * 100, 1),
                 real_cpu,
-                time.time() if args.backend == "om2m" else "",
+                timestamp,
                 real_ram_mb,
                 real_ram_pct,
                 qos["completed"],
@@ -183,6 +200,8 @@ async def run(args, probes=None):
         await asyncio.sleep(max(0, start + at - loop.time()))
         tasks.append(asyncio.create_task(send(phase, priority)))
     await asyncio.gather(*tasks, monitor_task, *probe_tasks)
+    if shadow is not None:
+        await shadow.finish()
     return requests, samples
 
 
@@ -213,7 +232,26 @@ def main():
         help="MN-CSE memory reference capacity in MiB"
     )
     parser.add_argument("--probe", action="store_true", help="Enable active MN-CSE probing",)
+    parser.add_argument("--shadow-model", default=None)
+    parser.add_argument("--shadow-cpu-cores", type=int)
+    parser.add_argument("--shadow-score", type=float)
+    parser.add_argument("--trust-model", action="store_true")
     args = parser.parse_args()
+    if args.shadow_model:
+        if args.backend != "om2m":
+            parser.error("Shadow mode requires OM2M")
+        if not args.mn_pid:
+            parser.error("Shadow mode requires --mn-pid")
+        if not args.mn_ram_mb or args.mn_ram_mb <= 0:
+            parser.error("Shadow mode requires --mn-ram-mb")
+        if not math.isfinite(args.mn_ram_mb):
+            parser.error("Memory capacity must be finite")
+        if not args.shadow_cpu_cores or args.shadow_cpu_cores <= 0:
+            parser.error("Shadow mode requires CPU capacity")
+        if (
+            args.shadow_score is None
+            or not math.isfinite(args.shadow_score)):
+            parser.error("Shadow mode requires a finite score")
     if args.probe and args.backend != "om2m":
         parser.error("--probe requires --backend om2m")
     if args.mn_ram_mb is not None and args.mn_ram_mb <= 0:
@@ -222,11 +260,23 @@ def main():
     if args.backend == "sim" and args.mn_pid:
         parser.error("--mn-pid requires --backend om2m")
 
+    shadow = None
+    if args.shadow_model:
+        from author_rf import AuthorRF
+
+        model = AuthorRF(
+            args.shadow_model, trust_model=args.trust_model,
+        )
+
+        shadow = OnlineShadow(
+            model, args.shadow_cpu_cores, args.mn_ram_mb, args.shadow_score,
+        )
+
     loop = VirtualClockLoop() if args.backend == "sim" else asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
     probes = [] if args.probe else None
     try:
-        requests, samples = loop.run_until_complete(run(args, probes))
+        requests, samples = loop.run_until_complete(run(args, probes, shadow))
     finally:
         loop.close()
 
@@ -246,6 +296,15 @@ def main():
             folder / "probes.csv",
             [ "t_start", "t_end", "level", "status", "http_status", "elapsed_ms",],
             probes,)
+    if shadow is not None:
+        write_csv(
+            folder / "shadow.csv",
+            SHADOW_FIELDS,
+            [
+                [row.get(field, "") for field in SHADOW_FIELDS]
+                for row in shadow.rows
+            ],
+        )
     print(f"完成：{len(requests)} 筆請求 → {folder}")
 
 
