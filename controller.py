@@ -10,8 +10,9 @@ class Controller:
         self.level = 0
         self.last_switch = 0.0
         self.window = deque(maxlen=C.WINDOW)  # Knowledge：最近的觀測
+        self.rf_window = deque(maxlen=C.WINDOW)
 
-    def update(self, now, rho_total, rho_high, queued):
+    def update(self, now, rho_total, rho_high, queued, rf_level=None):
         """Monitor 的資料進來 → Analyze → Plan，回傳新的等級。"""
         self.window.append((rho_total, rho_high, queued))
         if self.mode == "baseline":
@@ -19,7 +20,13 @@ class Controller:
         if self.mode == "naive":              # 對照組：單一門檻、立即切換
             new = 2 if rho_high >= C.UP_THRESHOLD else int(rho_total >= C.UP_THRESHOLD)
         else:
-            new = self._plan(now, self._analyze())
+            analysis = self._analyze()
+
+            if self.mode == "mapek-ml":
+                analysis = self._combine_analysis(
+                    analysis, rf_level
+                )
+            new = self._plan(now, analysis)
         if new != self.level:
             self.level = new
             self.last_switch = now
@@ -39,6 +46,41 @@ class Controller:
         index = 1 if self.level == 2 else 0
         calm = all(s[index] < C.DOWN_THRESHOLD and s[2] <= C.QUEUE_CALM
                    for s in self.window)
+        return up, calm
+
+    def _combine_analysis(self, analysis, rf_level):
+        """Combine rule-based analysis with RF recommendations."""
+        rule_up, calm = analysis
+
+        self.rf_window.append(rf_level)
+
+        if rf_level is None:
+            return analysis
+
+        if len(self.rf_window) < C.WINDOW:
+            return analysis
+
+        high_hits = sum(
+            level == 2
+            for level in self.rf_window
+        )
+
+        total_hits = sum(
+            level in (1, 2)
+            for level in self.rf_window
+        )
+
+        rf_up = (
+            2 if high_hits >= C.UP_VOTES
+            else 1 if total_hits >= C.UP_VOTES
+            else 0
+        )
+
+        up = max(rule_up, rf_up)
+
+        if rf_up >= self.level and rf_up > 0:
+            calm = False
+
         return up, calm
 
     def _plan(self, now, analysis):
