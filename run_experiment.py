@@ -12,7 +12,7 @@ from workload import build_schedule, total_duration
 import time
 from monitor import QoSMonitor, process_ram_mb
 import math
-from online_shadow import OnlineShadow, SHADOW_FIELDS
+from shadow.online_shadow import OnlineShadow, SHADOW_FIELDS
 
 class VirtualClockLoop(asyncio.SelectorEventLoop):
     """虛擬時鐘：需要等待時直接把時間往前撥。

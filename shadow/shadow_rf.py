@@ -4,38 +4,7 @@ import argparse
 import csv
 from pathlib import Path
 
-from feature_adapter import RF_FEATURES, prepare_metrics
-
-
-def build_features(metrics, symptom, score):
-    if any(value is None for value in metrics.values()):
-        return None
-
-    ram = metrics["ram_pct"]
-    rate = metrics["success_rate_pct"]
-    throughput = metrics["throughput_rps"]
-
-    if min(ram, rate, throughput) <= 0:
-        return None
-
-    cpu = metrics["cpu_pct"]
-    latency = metrics["rtt_ms"]
-
-    return {
-        "timestamp": metrics["timestamp"],
-        "rtt": metrics["rtt_seconds"],
-        "cpu": cpu,
-        "ram": ram,
-        "success rate": rate,
-        "latency": latency,
-        "throughput": throughput,
-        "symptom_encoded": symptom,
-        "cpu_to_ram": cpu / ram,
-        "throughput_to_success_rate": throughput / rate,
-        "latency_to_throughput": latency / throughput,
-        "performance_score": score,
-    }
-
+from feature_adapter import (RF_FEATURES, prepare_metrics, build_features,)
 
 def replay(sample_path, out_path, model, cores, memory, score):
     required = {

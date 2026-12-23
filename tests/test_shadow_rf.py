@@ -1,7 +1,6 @@
 import unittest
 
-from feature_adapter import RF_FEATURES, validate_features
-from shadow_rf import build_features
+from feature_adapter import (RF_FEATURES, validate_features, build_features)
 
 
 class ShadowRFTest(unittest.TestCase):

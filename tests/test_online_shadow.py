@@ -1,6 +1,6 @@
 import unittest
 
-from online_shadow import OnlineShadow
+from shadow.online_shadow import OnlineShadow
 
 
 class FakeRF:

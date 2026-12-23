@@ -107,3 +107,32 @@ def validate_features(features):
         raise ValueError("RF features must not be empty")
 
     return values
+
+def build_features(metrics, symptom, score):
+    if any(value is None for value in metrics.values()):
+        return None
+
+    ram = metrics["ram_pct"]
+    rate = metrics["success_rate_pct"]
+    throughput = metrics["throughput_rps"]
+
+    if min(ram, rate, throughput) <= 0:
+        return None
+
+    cpu = metrics["cpu_pct"]
+    latency = metrics["rtt_ms"]
+
+    return {
+        "timestamp": metrics["timestamp"],
+        "rtt": metrics["rtt_seconds"],
+        "cpu": cpu,
+        "ram": ram,
+        "success rate": rate,
+        "latency": latency,
+        "throughput": throughput,
+        "symptom_encoded": symptom,
+        "cpu_to_ram": cpu / ram,
+        "throughput_to_success_rate": throughput / rate,
+        "latency_to_throughput": latency / throughput,
+        "performance_score": score,
+    }

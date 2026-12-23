@@ -2,8 +2,7 @@
 
 import asyncio
 
-from feature_adapter import RF_FEATURES, prepare_metrics
-from shadow_rf import build_features
+from feature_adapter import (RF_FEATURES, prepare_metrics, build_features,)
 
 
 SHADOW_FIELDS = (
