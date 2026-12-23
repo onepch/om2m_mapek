@@ -3,6 +3,7 @@ import asyncio
 import base64
 import urllib.error
 import urllib.request
+from time import perf_counter
 from concurrent.futures import ThreadPoolExecutor
 from xml.sax.saxutils import escape
 
@@ -100,3 +101,58 @@ class OM2MClient:
         loop = asyncio.get_running_loop()
         status = await loop.run_in_executor(self.pool, self._post, url, 4, body)
         return status == 201
+
+    def _probe(self):
+        """Measure the response time of a CSE GET request."""
+        auth = "admin:admin"
+
+        request = urllib.request.Request(
+            self.root,
+            method="GET",
+            headers={
+                "X-M2M-Origin": auth,
+                "Authorization": (
+                    "Basic "
+                    + base64.b64encode(auth.encode()).decode()
+                ),
+                "Accept": "application/xml",
+            },
+        )
+
+        start = perf_counter()
+        http_status = None
+
+        try:
+            with urllib.request.urlopen(
+                request, timeout=self.timeout
+            ) as response:
+                response.read()
+                http_status = response.status
+                status = "ok" if http_status == 200 else "error"
+
+        except urllib.error.HTTPError as error:
+            http_status = error.code
+            status = "http_error"
+
+        except TimeoutError:
+            status = "timeout"
+
+        except urllib.error.URLError as error:
+            status = (
+                "timeout"
+                if isinstance(error.reason, TimeoutError)
+                else "connection_error"
+            )
+
+        except OSError:
+            status = "connection_error"
+
+        return {
+            "status": status,
+            "http_status": http_status,
+            "elapsed_ms": (perf_counter() - start) * 1000,
+        }
+
+    async def probe(self):
+        """Probe the CSE independently of workload requests."""
+        return await asyncio.to_thread(self._probe)

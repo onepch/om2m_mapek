@@ -40,8 +40,40 @@ def process_cpu_seconds(pid):
     fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
     return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
 
+async def collect_probes(client, controller, start, probes):
+    """Collect independent MN-CSE probe measurements."""
+    loop = asyncio.get_running_loop()
+    interval = C.SAMPLE_INTERVAL
+    end = start + total_duration()
+    next_at = start + interval
 
-async def run(args):
+    while next_at < end:
+        await asyncio.sleep(max(0, next_at - loop.time()))
+
+        sent = loop.time()
+
+        if sent >= end:
+            break
+
+        level = controller.level
+        result = await client.probe()
+        finished = loop.time()
+
+        probes.append([
+            round(sent - start, 4),
+            round(finished - start, 4),
+            level,
+            result["status"],
+            result["http_status"],
+            result["elapsed_ms"],
+        ])
+
+        next_at += interval
+
+        while next_at <= finished:
+            next_at += interval
+
+async def run(args, probes=None):
     loop = asyncio.get_running_loop()
     local = CapacityModel(C.LOCAL_WORKERS, C.SERVICE_TIME, C.QUEUE_LIMIT)
     cloud = CapacityModel(C.CLOUD_WORKERS, C.SERVICE_TIME, C.QUEUE_LIMIT)
@@ -141,11 +173,16 @@ async def run(args):
             ])
 
     monitor_task = asyncio.create_task(monitor())
+    probe_tasks = []
+    if probes is not None:
+        probe_tasks.append(
+            asyncio.create_task(collect_probes(clients["local"], controller, start, probes,))
+        )
     tasks = []
     for at, phase, priority in build_schedule(args.seed):
         await asyncio.sleep(max(0, start + at - loop.time()))
         tasks.append(asyncio.create_task(send(phase, priority)))
-    await asyncio.gather(*tasks, monitor_task)
+    await asyncio.gather(*tasks, monitor_task, *probe_tasks)
     return requests, samples
 
 
@@ -175,7 +212,10 @@ def main():
         default=None,
         help="MN-CSE memory reference capacity in MiB"
     )
+    parser.add_argument("--probe", action="store_true", help="Enable active MN-CSE probing",)
     args = parser.parse_args()
+    if args.probe and args.backend != "om2m":
+        parser.error("--probe requires --backend om2m")
     if args.mn_ram_mb is not None and args.mn_ram_mb <= 0:
         parser.error("--mn-ram-mb must be positive")
 
@@ -184,8 +224,9 @@ def main():
 
     loop = VirtualClockLoop() if args.backend == "sim" else asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
+    probes = [] if args.probe else None
     try:
-        requests, samples = loop.run_until_complete(run(args))
+        requests, samples = loop.run_until_complete(run(args, probes))
     finally:
         loop.close()
 
@@ -200,6 +241,11 @@ def main():
                "timestamp", "mn_real_ram_mb", "mn_real_ram_pct",
                "local_completed", "local_successful", "local_rtt_ms",
                "local_success_rate_pct", "local_throughput_rps"], samples)
+    if probes is not None:
+        write_csv(
+            folder / "probes.csv",
+            [ "t_start", "t_end", "level", "status", "http_status", "elapsed_ms",],
+            probes,)
     print(f"完成：{len(requests)} 筆請求 → {folder}")
 
 
