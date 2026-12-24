@@ -1,5 +1,8 @@
-"""把實驗結果做成可播放的網頁。用法：python3 dashboard.py results/sim_seed1"""
+"""把實驗結果做成可播放的網頁。用法：python3 dashboard.py results/sim_seed1 或 results/auto"""
+import argparse
 import json
+import os
+import re
 import sys
 from pathlib import Path
 
@@ -65,8 +68,8 @@ canvas{display:block;width:100%;background:var(--card);border:1px solid var(--li
 const DATA=__DATA__, CAP=__CAP__, STEP=__STEP__;
 const $=id=>document.getElementById(id);
 const css=v=>getComputedStyle(document.documentElement).getPropertyValue(v).trim();
-const names={baseline:"不卸載 baseline",naive:"單一門檻 naive",mapek:"MAPE-K 規則"};
-for(const m in DATA)$("mode").add(new Option(names[m],m));
+const names={baseline:"不卸載 baseline",naive:"單一門檻 naive",mapek:"MAPE-K 規則","mapek-qos":"QoS 規則 mapek-qos","mapek-ml":"RF 輔助 mapek-ml"};
+for(const m in DATA)$("mode").add(new Option(names[m]||m,m));
 $("mode").value=DATA.mapek?"mapek":Object.keys(DATA)[0];
 let pos=0,playing=true,last=0,dots=[],carry=[0,0,0,0];
 const rows=()=>DATA[$("mode").value];
@@ -133,14 +136,94 @@ requestAnimationFrame(frame);
 """
 
 
+def _run_identity(mode_dir, root):
+    """Identify the backend/seed group of a mode directory to avoid mixing runs."""
+    cur = mode_dir.parent
+    while True:
+        match = re.fullmatch(r"(?:om2m|sim)_seed(\d+)", cur.name)
+        if match:
+            return cur.name, int(match.group(1))
+        match = re.search(r"(?:^|[-_])seed(\d+)$", cur.name)
+        if match:
+            return f"seed{match.group(1)}", int(match.group(1))
+        if cur == root or cur.parent == cur:
+            return None, None
+        cur = cur.parent
+
+
+def _discover_modes(folder, seed=None):
+    """Find mode directories from either a single run folder or a run_cse.py parent folder."""
+    if folder.name in MODES and (folder / "samples.csv").is_file():
+        return [(folder.name, folder)]
+
+    direct = [(m, folder / m) for m in MODES if (folder / m / "samples.csv").is_file()]
+    if direct:
+        return direct
+
+    candidates = []
+    for sample_file in sorted(folder.glob("*/*/samples.csv")) + sorted(folder.glob("*/*/*/samples.csv")):
+        mode_dir = sample_file.parent
+        if mode_dir.name not in MODES:
+            continue
+        group_key, found_seed = _run_identity(mode_dir, folder)
+        if seed is not None and found_seed != seed:
+            continue
+        candidates.append((mode_dir.relative_to(folder).as_posix(), group_key, mode_dir))
+
+    if not candidates:
+        return []
+
+    candidates.sort(key=lambda item: item[0])
+    target_group = candidates[-1][1]
+    if target_group is not None:
+        candidates = [item for item in candidates if item[1] == target_group]
+
+    chosen = {}
+    for _, _, mode_dir in candidates:
+        chosen[mode_dir.name] = mode_dir
+    return [(m, chosen[m]) for m in MODES if m in chosen]
+
+
+def _default_output(folders):
+    if len(folders) == 1:
+        return folders[0] / "dashboard.html"
+    common = Path(os.path.commonpath([str(f.resolve()) for f in folders]))
+    return (common if common.is_dir() else common.parent) / "dashboard.html"
+
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("folders", nargs="+", help="結果資料夾（支援單一實驗或 results/auto，或多個資料夾）")
+    parser.add_argument("-o", "--out", type=Path, default=None, help="輸出的 HTML 路徑")
+    parser.add_argument("--seed", type=int, default=None, help="自動彙整 results/auto 時只選指定 seed")
+    args = parser.parse_args(argv)
+
+    # 相容舊用法：python3 dashboard.py <folder> <out.html>
+    if (args.out is None and len(args.folders) == 2
+            and args.folders[1].lower().endswith((".html", ".htm"))
+            and not Path(args.folders[1]).is_dir()):
+        args.out = Path(args.folders.pop())
+
+    args.folders = [Path(p) for p in args.folders]
+    return args
+
+
 def main():
-    if len(sys.argv) not in (2, 3):
-        sys.exit(__doc__)
-    folder = Path(sys.argv[1])
-    data = {m: load(folder / m) for m in MODES if (folder / m / "samples.csv").exists()}
+    args = parse_args(sys.argv[1:])
+    mode_dirs = {}
+    for folder in args.folders:
+        if not folder.exists():
+            sys.exit(f"找不到資料夾：{folder}")
+        for mode, path in _discover_modes(folder, seed=args.seed):
+            mode_dirs[mode] = path
+
+    data = {m: load(mode_dirs[m]) for m in MODES if m in mode_dirs}
     if not data:
         sys.exit("找不到任何結果")
-    out = Path(sys.argv[2]) if len(sys.argv) == 3 else folder / "dashboard.html"
+    for mode in data:
+        print(f"載入 {mode:<10} ← {mode_dirs[mode]}")
+    out = args.out if args.out is not None else _default_output(args.folders)
+    out.parent.mkdir(parents=True, exist_ok=True)
     capacity = round(C.LOCAL_WORKERS / C.SERVICE_TIME)
     page = (PAGE.replace("__DATA__", json.dumps(data)).replace("__CAP__", str(capacity))
             .replace("__STEP__", str(C.SAMPLE_INTERVAL)))
