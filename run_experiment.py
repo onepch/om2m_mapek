@@ -2,6 +2,8 @@
 import argparse
 import asyncio
 import csv
+import json
+import sys
 import os
 from pathlib import Path
 
@@ -84,8 +86,8 @@ async def run(args, probes=None, shadow=None,advisor=None,rf_decisions=None,):
     clients = {}
     if args.backend == "om2m":
         clients = {
-            "local": OM2MClient(args.mn_url, args.mn_id, args.mn_name, C.CLIENT_TIMEOUT),
-            "cloud": OM2MClient(args.in_url, args.in_id, args.in_name, C.CLIENT_TIMEOUT),
+            "local": OM2MClient(args.mn_url, args.mn_id, args.mn_name, args.request_timeout, args.probe_timeout),
+            "cloud": OM2MClient(args.in_url, args.in_id, args.in_name, args.request_timeout, args.probe_timeout),
         }
         for client in clients.values():
             client.setup()
@@ -123,7 +125,7 @@ async def run(args, probes=None, shadow=None,advisor=None,rf_decisions=None,):
         arrivals[priority] += 1
         route, level = controller.route(priority), controller.level
         try:
-            status = await asyncio.wait_for(serve(route, priority), C.CLIENT_TIMEOUT)
+            status = await asyncio.wait_for(serve(route, priority), args.request_timeout)
         except asyncio.TimeoutError:
             status = "timeout"
         finished = loop.time()
@@ -138,6 +140,7 @@ async def run(args, probes=None, shadow=None,advisor=None,rf_decisions=None,):
         last_time = loop.time()
         last_cpu = process_cpu_seconds(args.mn_pid) if args.mn_pid else 0.0
         tick = 0
+        next_progress = 10.0
         while loop.time() - start < total_duration():
             tick += 1
             await asyncio.sleep(max(0, start + tick * C.SAMPLE_INTERVAL - loop.time()))
@@ -241,6 +244,14 @@ async def run(args, probes=None, shadow=None,advisor=None,rf_decisions=None,):
                 qos["throughput_rps"],
             ])
 
+            if args.progress and now - start >= next_progress:
+                print(
+                    f"進度：{now - start:.1f}/{total_duration():g} s"
+                    f"｜已完成 {len(requests)} 筆｜Level {level}",
+                    flush=True,
+                )
+                next_progress = (int((now - start) / 10) + 1) * 10
+
             if qos_control:
                 # Do not count missed periods as consecutive observations
                 # or run back-to-back polls after a slow inference/probe.
@@ -275,12 +286,27 @@ def write_csv(path, header, rows):
         writer.writerows(rows)
 
 
+def positive_seconds(value):
+    number = float(value)
+    if not math.isfinite(number) or number <= 0:
+        raise argparse.ArgumentTypeError("Expected finite positive seconds")
+    return number
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--mode", choices=["baseline", "naive", "mapek", "mapek-qos", "mapek-ml"], required=True)
     parser.add_argument("--backend", choices=["sim", "om2m"], default="sim")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--out", default="results")
+    parser.add_argument("--request-timeout", type=positive_seconds,
+                        default=C.CLIENT_TIMEOUT,
+                        help="End-to-end request deadline in seconds")
+    parser.add_argument("--probe-timeout", type=positive_seconds,
+                        default=C.CLIENT_TIMEOUT,
+                        help="Independent GET probe deadline in seconds")
+    parser.add_argument("--progress", action="store_true",
+                        help="Print experiment progress every 10 seconds")
     parser.add_argument("--mn-url", default="http://127.0.0.1:8282")
     parser.add_argument("--mn-id", default="mn-cse")
     parser.add_argument("--mn-name", default="mn-name")
@@ -339,6 +365,12 @@ def main():
         ):
             parser.error("Invalid QoS control parameters")
 
+        if args.request_timeout * 1000 <= args.qos_critical_rtt_ms:
+            print(
+                "Warning: request deadline is not above the critical RTT "
+                "threshold; successful RTT cannot reach it.",
+                file=sys.stderr,
+            )
         if args.mode == "mapek-ml" and not math.isfinite(args.rf_score):
             parser.error("ML control requires a finite score")
         if args.shadow_model:
@@ -414,6 +446,20 @@ def main():
 
     folder = Path(args.out) / f"{args.backend}_seed{args.seed}" / args.mode
     folder.mkdir(parents=True, exist_ok=True)
+    metadata = {
+        "mode": args.mode, "backend": args.backend, "seed": args.seed,
+        "request_timeout_s": args.request_timeout,
+        "probe_timeout_s": args.probe_timeout,
+        "qos_normal_rtt_ms": args.qos_normal_rtt_ms,
+        "qos_critical_rtt_ms": args.qos_critical_rtt_ms,
+        "sample_interval_s": C.SAMPLE_INTERVAL,
+        "rf_cpu_cores": args.rf_cpu_cores,
+        "mn_ram_mb": args.mn_ram_mb,
+        "rf_symptom": args.rf_symptom, "rf_score": args.rf_score,
+    }
+    (folder / "run_config.json").write_text(
+        json.dumps(metadata, indent=2) + "\n", encoding="utf-8"
+    )
     write_csv(folder / "requests.csv",
               ["t", "phase", "priority", "route", "level", "status", "rtt_ms"],
               sorted(requests))

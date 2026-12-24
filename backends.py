@@ -60,9 +60,11 @@ class OM2MClient:
 
     pool = ThreadPoolExecutor(max_workers=64)  # 固定大小，不隨 CPU 核心數改變
 
-    def __init__(self, base_url, cse_id, cse_name, timeout):
+    def __init__(self, base_url, cse_id, cse_name, timeout, probe_timeout=None):
         self.root = f"{base_url}/~/{cse_id}/{cse_name}"
         self.timeout = timeout
+        self.probe_timeout = timeout if probe_timeout is None else probe_timeout
+        self._probe_future = None
 
     def _post(self, url, ty, body):
         auth = "admin:admin"
@@ -124,7 +126,7 @@ class OM2MClient:
 
         try:
             with urllib.request.urlopen(
-                request, timeout=self.timeout
+                request, timeout=self.probe_timeout
             ) as response:
                 response.read()
                 http_status = response.status
@@ -155,4 +157,23 @@ class OM2MClient:
 
     async def probe(self):
         """Probe the CSE independently of workload requests."""
-        return await asyncio.to_thread(self._probe)
+        loop = asyncio.get_running_loop()
+        if self._probe_future is not None and not self._probe_future.done():
+            # A timed-out socket operation may still be running. Do not
+            # submit another GET until it actually finishes.
+            return {
+                "status": "busy", "http_status": None, "elapsed_ms": 0.0,
+            }
+
+        self._probe_future = loop.run_in_executor(None, self._probe)
+        start = perf_counter()
+        try:
+            return await asyncio.wait_for(
+                asyncio.shield(self._probe_future), self.probe_timeout
+            )
+        except asyncio.TimeoutError:
+            return {
+                "status": "timeout",
+                "http_status": None,
+                "elapsed_ms": (perf_counter() - start) * 1000,
+            }

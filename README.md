@@ -445,3 +445,15 @@ requirements-ml.txt environment. The real-model gate test compares
 the triggered prediction to direct inference on the same observation;
 it does not assert a correct overload label. Supply the trusted author
 artifact at models/random_forest_model.joblib (do not commit it).
+
+### 實驗逾時設定（Stage 8）
+
+`--request-timeout` 為請求從送出到完成的時間上限（秒），`--probe-timeout` 為 CSE GET 探測的獨立時間上限（秒）。未指定時，兩者均維持原本的 1.5 秒預設值。
+
+當 QoS 的 RTT 門檻設為 2000 ms 與 4000 ms 時，建議先以 5 秒的請求時間上限與 0.3 秒的探測時間上限進行測試，並確保所有對照組使用相同的設定。由於調整請求時間上限會改變成功率的判定條件，因此不宜直接將新舊設定的成功率進行比較。
+
+GET 探測逾時後，若背景 HTTP 請求尚未完成，下次探測會記錄為 `busy`，避免重複送出探測請求。這並不代表 CSE 已停止處理原先的請求，也無法保證每次控制迴圈都能在 500 ms 內完成。本次尚未調整 CIN 寫入的同時連線數與請求取消機制。
+
+使用 `--progress` 可每隔約 10 秒顯示實驗進度。每次實驗完成後，系統會另外產生 `run_config.json`，記錄請求與探測時間上限、QoS 門檻及模型特徵參數，以利後續確認實驗條件。
+
+若某個階段沒有任何成功的請求，報表中的平均 RTT 與 P95 RTT 會顯示為 N/A，圖表也不會將該階段的 RTT 誤畫為 0。

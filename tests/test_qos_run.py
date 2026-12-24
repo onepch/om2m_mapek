@@ -47,6 +47,7 @@ class QoSRunTest(unittest.IsolatedAsyncioTestCase):
     async def test_runner_records_all_polls_and_triggers_rf(self):
         args = SimpleNamespace(
             backend="om2m", mode="mapek-ml", seed=1,
+            request_timeout=5.0, probe_timeout=0.3, progress=False,
             mn_url="http://mn", mn_id="mn", mn_name="mn-name",
             in_url="http://in", in_id="in", in_name="in-name",
             mn_pid=123, mn_ram_mb=10000, rf_cpu_cores=8,

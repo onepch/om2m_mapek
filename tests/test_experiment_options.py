@@ -1,0 +1,30 @@
+import argparse
+import io
+import math
+import unittest
+from contextlib import redirect_stdout
+
+from report import print_table, summarize
+from run_experiment import positive_seconds
+
+
+class ExperimentOptionsTest(unittest.TestCase):
+    def test_positive_seconds(self):
+        self.assertEqual(positive_seconds("5"), 5)
+        self.assertEqual(positive_seconds("0.3"), 0.3)
+        for value in ("0", "-1", "nan", "inf"):
+            with self.subTest(value=value):
+                with self.assertRaises(argparse.ArgumentTypeError):
+                    positive_seconds(value)
+
+    def test_no_successful_rtt_is_not_zero(self):
+        row = {"status": "timeout", "rtt_ms": "5000",
+               "priority": "low", "route": "local", "phase": "warmup"}
+        rate, average, tail = summarize([row])
+        self.assertEqual(rate, 0)
+        self.assertTrue(math.isnan(average))
+        self.assertTrue(math.isnan(tail))
+        output = io.StringIO()
+        with redirect_stdout(output):
+            print_table({"baseline": ([row], [])})
+        self.assertIn("N/A", output.getvalue())

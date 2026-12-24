@@ -1,5 +1,6 @@
 """彙整指標並畫圖。用法：python3 report.py results/sim_seed1"""
 import csv
+import math
 import sys
 from pathlib import Path
 
@@ -13,7 +14,7 @@ def read(path):
 
 def p95(values):
     values = sorted(values)
-    return values[int(0.95 * (len(values) - 1))] if values else 0.0
+    return values[int(0.95 * (len(values) - 1))] if values else math.nan
 
 
 def mean(values):
@@ -24,7 +25,7 @@ def summarize(rows):
     """成功率含逾時與拒絕；RTT 只算成功者，所以一定要兩者一起看。"""
     ok = [float(r["rtt_ms"]) for r in rows if r["status"] == "ok"]
     success = 100 * len(ok) / len(rows) if rows else 0.0
-    return success, mean(ok), p95(ok)
+    return success, mean(ok) if ok else math.nan, p95(ok)
 
 
 def print_table(data):
@@ -36,7 +37,10 @@ def print_table(data):
         groups += [(p, [r for r in requests if r["phase"] == p]) for p in phases]
         for name, rows in groups:
             success, average, tail = summarize(rows)
-            print(f"{mode:<10}{name:<13}{success:>9.1f}{average:>10.0f}{tail:>10.0f}")
+            avg_text = f"{average:.0f}" if math.isfinite(average) else "N/A"
+            tail_text = f"{tail:.0f}" if math.isfinite(tail) else "N/A"
+            print(f"{mode:<10}{name:<13}{success:>9.1f}"
+                  f"{avg_text:>10}{tail_text:>10}")
         levels = [s["level"] for s in samples]
         switches = sum(a != b for a, b in zip(levels, levels[1:]))
         offload = 100 * mean([r["route"] == "cloud" for r in requests])
