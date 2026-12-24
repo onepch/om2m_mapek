@@ -13,6 +13,7 @@ import time
 from monitor import QoSMonitor, process_ram_mb
 import math
 from shadow.online_shadow import OnlineShadow, SHADOW_FIELDS
+from rf_advisor import RFAdvisor
 
 class VirtualClockLoop(asyncio.SelectorEventLoop):
     """虛擬時鐘：需要等待時直接把時間往前撥。
@@ -75,7 +76,7 @@ async def collect_probes(client, controller, start, probes):
         while next_at <= finished:
             next_at += interval
 
-async def run(args, probes=None, shadow=None):
+async def run(args, probes=None, shadow=None,advisor=None,rf_decisions=None,):
     loop = asyncio.get_running_loop()
     local = CapacityModel(C.LOCAL_WORKERS, C.SERVICE_TIME, C.QUEUE_LIMIT)
     cloud = CapacityModel(C.CLOUD_WORKERS, C.SERVICE_TIME, C.QUEUE_LIMIT)
@@ -138,7 +139,8 @@ async def run(args, probes=None, shadow=None):
             rho_high = arrivals["high"] / span / capacity
             arrivals.update(low=0, high=0)
             queued = local.queued
-            level = controller.update(now - start, rho_total, rho_high, queued)
+            local_util = round(local.take_utilization() * 100, 1)
+            cloud_util = round(cloud.take_utilization() * 100, 1)
             real_cpu = ""
             real_ram_mb = ""
             real_ram_pct = ""
@@ -150,7 +152,7 @@ async def run(args, probes=None, shadow=None):
                 real_ram_mb = process_ram_mb(args.mn_pid)
 
                 if args.mn_ram_mb:
-                     real_ram_pct = round(
+                    real_ram_pct = round(
                         real_ram_mb / args.mn_ram_mb * 100, 2
                      )
 
@@ -159,25 +161,58 @@ async def run(args, probes=None, shadow=None):
                 time.time() if args.backend == "om2m" else ""
             )
 
+            sample = {
+                "t": round(now - start, 2), "level": controller.level, "timestamp": timestamp,
+                "mn_real_cpu_pct": real_cpu, "mn_real_ram_mb": real_ram_mb, "local_rtt_ms": qos["rtt_ms"],
+                "local_success_rate_pct": qos["success_rate_pct"], "local_throughput_rps": qos["throughput_rps"],
+            }
+
+            rf_level = None
+            result = None
+            previous_level = controller.level
+
+            if advisor is not None:
+                result = await asyncio.to_thread(
+                    advisor.predict, sample
+                )
+                rf_level = result["rf_level"]
+
+            decision_time = loop.time() - start
+
+            level = controller.update(
+                decision_time,
+                rho_total,
+                rho_high,
+                queued,
+                rf_level=rf_level,
+            )
+
+            if result is not None:
+                rf_decisions.append([
+                    sample["t"],
+                    round(decision_time, 4),
+                    previous_level,
+                    advisor.symptom,
+                    advisor.score,
+                    result["status"],
+                    result.get("reason", ""),
+                    result.get("rf_prediction", ""),
+                    result.get("inference_ms", ""),
+                    level,
+                ])
+
             if shadow is not None:
-                shadow.submit({
-                    "t": round(now - start, 2),
-                    "level": level,
-                    "timestamp": timestamp,
-                    "mn_real_cpu_pct": real_cpu,
-                    "mn_real_ram_mb": real_ram_mb,
-                    "local_rtt_ms": qos["rtt_ms"],
-                    "local_success_rate_pct": qos["success_rate_pct"],
-                   "local_throughput_rps": qos["throughput_rps"],
-                })
+                sample["level"] = level
+                shadow.submit(sample)
+
             samples.append([
                 round(now - start, 2),
                 level,
                 round(rho_total, 3),
                 round(rho_high, 3),
                 queued,
-                round(local.take_utilization() * 100, 1),
-                round(cloud.take_utilization() * 100, 1),
+                local_util,
+                cloud_util,
                 real_cpu,
                 timestamp,
                 real_ram_mb,
@@ -186,10 +221,11 @@ async def run(args, probes=None, shadow=None):
                 qos["successful"],
                 qos["rtt_ms"],
                 qos["success_rate_pct"],
-                qos["throughput_rps"]
+                qos["throughput_rps"],
             ])
 
     monitor_task = asyncio.create_task(monitor())
+
     probe_tasks = []
     if probes is not None:
         probe_tasks.append(
@@ -214,7 +250,7 @@ def write_csv(path, header, rows):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mode", choices=["baseline", "naive", "mapek"], required=True)
+    parser.add_argument("--mode", choices=["baseline", "naive", "mapek", "mapek-ml"], required=True)
     parser.add_argument("--backend", choices=["sim", "om2m"], default="sim")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--out", default="results")
@@ -236,7 +272,48 @@ def main():
     parser.add_argument("--shadow-cpu-cores", type=int)
     parser.add_argument("--shadow-score", type=float)
     parser.add_argument("--trust-model", action="store_true")
+    parser.add_argument("--rf-model")
+    parser.add_argument("--rf-cpu-cores", type=int)
+    parser.add_argument("--rf-symptom", type=int, choices=[0, 1, 2])
+    parser.add_argument("--rf-score", type=float)
     args = parser.parse_args()
+    if args.mode == "mapek-ml":
+        if args.backend != "om2m":
+            parser.error("ML control requires OM2M")
+
+        required = {
+            "--rf-model": args.rf_model,
+            "--mn-pid": args.mn_pid,
+            "--mn-ram-mb": args.mn_ram_mb,
+            "--rf-cpu-cores": args.rf_cpu_cores,
+            "--rf-symptom": args.rf_symptom,
+            "--rf-score": args.rf_score,
+        }
+
+        missing = [
+            name for name, value in required.items()
+            if value is None or value == ""
+        ]
+
+        if missing:
+            parser.error(
+                "ML control requires: " + ", ".join(missing)
+            )
+
+        if (
+            args.mn_pid <= 0
+            or args.rf_cpu_cores <= 0
+            or args.mn_ram_mb <= 0
+            or not math.isfinite(args.mn_ram_mb)
+            or not math.isfinite(args.rf_score)
+        ):
+            parser.error("Invalid ML control parameters")
+
+        if args.shadow_model:
+            parser.error("Disable shadow mode during ML control")
+
+    elif args.rf_model:
+        parser.error("--rf-model requires --mode mapek-ml")
     if args.shadow_model:
         if args.backend != "om2m":
             parser.error("Shadow mode requires OM2M")
@@ -272,11 +349,30 @@ def main():
             model, args.shadow_cpu_cores, args.mn_ram_mb, args.shadow_score,
         )
 
+    advisor = None
+    rf_decisions = []
+
+    if args.mode == "mapek-ml":
+        from author_rf import AuthorRF
+
+        model = AuthorRF(
+            args.rf_model,
+            trust_model=args.trust_model,
+        )
+
+        advisor = RFAdvisor(
+            model,
+            args.rf_cpu_cores,
+            args.mn_ram_mb,
+            args.rf_symptom,
+            args.rf_score,
+        )
+
     loop = VirtualClockLoop() if args.backend == "sim" else asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
     probes = [] if args.probe else None
     try:
-        requests, samples = loop.run_until_complete(run(args, probes, shadow))
+        requests, samples = loop.run_until_complete(run(args, probes, shadow, advisor, rf_decisions,))
     finally:
         loop.close()
 
@@ -305,6 +401,11 @@ def main():
                 for row in shadow.rows
             ],
         )
+    if advisor is not None:
+        write_csv( folder / "rf_decisions.csv",
+                 ["t", "decision_time", "previous_level", "symptom_encoded",
+                  "performance_score", "status", "reason", "rf_prediction",
+                  "inference_ms", "level", ], rf_decisions, )
     print(f"完成：{len(requests)} 筆請求 → {folder}")
 
 
