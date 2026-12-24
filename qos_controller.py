@@ -14,7 +14,11 @@ class QoSController(Controller):
     separately logged demand/probe recovery rule resumes partial offload.
     """
 
-    def __init__(self, cores, memory, normal_rtt_ms, critical_rtt_ms):
+    def __init__(self, cores, memory, normal_rtt_ms, critical_rtt_ms,
+                 recovery_policy="original"):
+        if recovery_policy not in ("original", "rule"):
+            raise ValueError("Invalid recovery policy")
+        self.recovery_policy = recovery_policy
         super().__init__("mapek")
         self.cores = cores
         self.memory = memory
@@ -110,6 +114,9 @@ class QoSController(Controller):
         if cause == "standby_recovery":
             # No synthetic RF input: first resume some MN traffic.
             result["decision_source"] = "standby_recovery"
+        elif self.recovery_policy == "rule" and candidate < self.level:
+            # The same five observations and demand guard still apply.
+            result["decision_source"] = "rule_recovery"
         elif advisor is not None:
             prediction = await asyncio.to_thread(advisor.predict, sample)
             result.update(
@@ -122,6 +129,11 @@ class QoSController(Controller):
                     and prediction["rf_level"] in (0, 1, 2)):
                 target = prediction["rf_level"]
                 result["decision_source"] = "rf"
+                if self.recovery_policy == "rule" and target < self.level:
+                    # An escalation trigger cannot authorize a downgrade.
+                    result["decision_source"] = "recovery_guard"
+                    result["planned_level"] = target
+                    return result
             else:
                 result["decision_source"] = "rule_fallback"
 

@@ -142,6 +142,46 @@ class ControllerMLTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["decision_source"], "rf")
         self.assertEqual(self.controller.level, 0)
 
+    async def test_original_recovery_still_consults_rf(self):
+        self.controller.level = 1
+        result = await self.poll(self.normal, n=5)
+        self.assertEqual(result["decision_source"], "rf")
+        self.assertEqual(self.controller.level, 2)
+        self.assertEqual(self.advisor.calls, 1)
+
+    async def test_rule_recovery_waits_and_skips_rf(self):
+        self.controller = QoSController(8, 10000, 200, 800, "rule")
+        await self.poll(self.critical, n=5)
+        self.assertEqual(self.controller.level, 2)
+        result = await self.poll(self.empty, n=5)
+        self.assertEqual(result["decision_source"], "standby_recovery")
+        await self.poll(self.normal, n=5, rho_total=0.9)
+        await self.poll(self.normal, n=4)
+        self.assertEqual(self.controller.level, 1)
+        result = await self.poll(self.normal)
+        self.assertEqual(self.controller.level, 0)
+        self.assertEqual(result["decision_source"], "rule_recovery")
+        self.assertEqual(result["status"], "not_requested")
+        self.assertNotIn("rf_prediction", result)
+        self.assertEqual(self.advisor.calls, 1)
+
+    async def test_rule_recovery_blocks_rf_only_downgrade(self):
+        self.controller = QoSController(8, 10000, 200, 800, "rule")
+        self.controller.level = 1
+        self.advisor = FakeAdvisor(level=0)
+        result = await self.poll(self.critical, n=5)
+        self.assertEqual(result["decision_source"], "recovery_guard")
+        self.assertEqual(result["rf_prediction"], 0)
+        self.assertEqual(self.controller.level, 1)
+
+    async def test_qos_comparator_retains_rule_behavior(self):
+        self.controller = QoSController(8, 10000, 200, 800, "rule")
+        await self.poll(self.moderate, n=5, advisor=False)
+        self.assertEqual(self.controller.level, 1)
+        await self.poll(self.normal, n=5, advisor=False)
+        self.assertEqual(self.controller.level, 0)
+        self.assertEqual(self.advisor.calls, 0)
+
     async def test_original_mapek_unchanged(self):
         controller = Controller("mapek")
         for i in range(C.WINDOW):

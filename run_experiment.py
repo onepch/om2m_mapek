@@ -79,6 +79,11 @@ async def collect_probes(client, controller, start, probes):
         while next_at <= finished:
             next_at += interval
 
+def deadline_status(raw_status, elapsed_s, timeout_s):
+    """Classify client-observed completion before rounding the RTT."""
+    return "timeout" if elapsed_s > timeout_s else raw_status
+
+
 async def run(args, probes=None, shadow=None,advisor=None,rf_decisions=None,):
     loop = asyncio.get_running_loop()
     local = CapacityModel(C.LOCAL_WORKERS, C.SERVICE_TIME, C.QUEUE_LIMIT)
@@ -97,6 +102,7 @@ async def run(args, probes=None, shadow=None,advisor=None,rf_decisions=None,):
         controller = QoSController(
             args.rf_cpu_cores, args.mn_ram_mb,
             args.qos_normal_rtt_ms, args.qos_critical_rtt_ms,
+            recovery_policy=args.recovery_policy,
         )
         if rf_decisions is None:
             rf_decisions = []
@@ -125,14 +131,18 @@ async def run(args, probes=None, shadow=None,advisor=None,rf_decisions=None,):
         arrivals[priority] += 1
         route, level = controller.route(priority), controller.level
         try:
-            status = await asyncio.wait_for(serve(route, priority), args.request_timeout)
+            raw_status = await asyncio.wait_for(
+                serve(route, priority), args.request_timeout
+            )
         except asyncio.TimeoutError:
-            status = "timeout"
+            raw_status = "timeout"
         finished = loop.time()
-        rtt_ms = (finished - sent) * 1000
+        elapsed = finished - sent
+        status = deadline_status(raw_status, elapsed, args.request_timeout)
+        rtt_ms = elapsed * 1000
 
         requests.append([round(sent - start, 4), phase, priority, route, level,
-                         status,  round(rtt_ms, 2)])
+                         status, round(rtt_ms, 2), raw_status])
 
         qos_monitor.record(finished, route, status, rtt_ms)
 
@@ -330,9 +340,16 @@ def main():
                         dest="rf_cpu_cores", type=int)
     parser.add_argument("--qos-normal-rtt-ms", type=float, default=2000)
     parser.add_argument("--qos-critical-rtt-ms", type=float, default=4000)
+    parser.add_argument(
+        "--recovery-policy", choices=("original", "rule"), default="original",
+        help="Keep Stage 8 decisions or require rule-approved recovery",
+    )
     parser.add_argument("--rf-symptom", type=int, choices=[0, 1, 2])
     parser.add_argument("--rf-score", type=float)
     args = parser.parse_args()
+    if (args.recovery_policy == "rule"
+            and args.mode not in ("mapek-qos", "mapek-ml")):
+        parser.error("--recovery-policy rule requires mapek-qos or mapek-ml")
     if args.mode in ("mapek-qos", "mapek-ml"):
         if args.backend != "om2m" or not args.probe:
             parser.error("QoS control requires OM2M and --probe")
@@ -449,6 +466,8 @@ def main():
     metadata = {
         "mode": args.mode, "backend": args.backend, "seed": args.seed,
         "request_timeout_s": args.request_timeout,
+        "deadline_metric": "client_elapsed_unrounded",
+        "recovery_policy": args.recovery_policy,
         "probe_timeout_s": args.probe_timeout,
         "qos_normal_rtt_ms": args.qos_normal_rtt_ms,
         "qos_critical_rtt_ms": args.qos_critical_rtt_ms,
@@ -461,7 +480,8 @@ def main():
         json.dumps(metadata, indent=2) + "\n", encoding="utf-8"
     )
     write_csv(folder / "requests.csv",
-              ["t", "phase", "priority", "route", "level", "status", "rtt_ms"],
+              ["t", "phase", "priority", "route", "level", "status", "rtt_ms",
+               "raw_status"],
               sorted(requests))
     write_csv(folder / "samples.csv",
               ["t", "level", "rho_total", "rho_high", "local_queue",
