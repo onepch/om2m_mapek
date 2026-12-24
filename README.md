@@ -133,6 +133,16 @@ Run `python run_cse.py --help` for additional options.
 
 Results are saved under `results/auto/YYYYMMDD-HHMMSS-seedN/`, with CSE logs in `logs/` and experiment data in `om2m_seedN/`. A paired run produces separate `mapek-qos/` and `mapek-ml/` directories and a comparison plot (`compare.png`).
 
+Generate an interactive dashboard (`dashboard.html`) for a single run or across separate `run_cse.py` runs:
+
+```bash
+# Single run directory
+python dashboard.py results/auto/YYYYMMDD-HHMMSS-seed1/om2m_seed1
+
+# Combine the latest run of each mode under results/auto (optionally filter by --seed)
+python dashboard.py results/auto --seed 1
+```
+
 Compare success rate, mean RTT, P95 RTT, offloading ratio, and state transitions. RTT statistics include successful requests only, so interpret them alongside the success rate. RF predictions and inference times are recorded in `mapek-ml/rf_decisions.csv`.
 
 OM2M experiments combine a simulated capacity model with real HTTP writes. They do not measure the intrinsic capacity limit of OM2M. Some original RF feature transformations remain unverified, and the comparative results are preliminary.
