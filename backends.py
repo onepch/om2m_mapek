@@ -3,6 +3,7 @@ import asyncio
 import base64
 import urllib.error
 import urllib.request
+from time import perf_counter
 from concurrent.futures import ThreadPoolExecutor
 from xml.sax.saxutils import escape
 
@@ -59,9 +60,11 @@ class OM2MClient:
 
     pool = ThreadPoolExecutor(max_workers=64)  # 固定大小，不隨 CPU 核心數改變
 
-    def __init__(self, base_url, cse_id, cse_name, timeout):
+    def __init__(self, base_url, cse_id, cse_name, timeout, probe_timeout=None):
         self.root = f"{base_url}/~/{cse_id}/{cse_name}"
         self.timeout = timeout
+        self.probe_timeout = timeout if probe_timeout is None else probe_timeout
+        self._probe_future = None
 
     def _post(self, url, ty, body):
         auth = "admin:admin"
@@ -100,3 +103,77 @@ class OM2MClient:
         loop = asyncio.get_running_loop()
         status = await loop.run_in_executor(self.pool, self._post, url, 4, body)
         return status == 201
+
+    def _probe(self):
+        """Measure the response time of a CSE GET request."""
+        auth = "admin:admin"
+
+        request = urllib.request.Request(
+            self.root,
+            method="GET",
+            headers={
+                "X-M2M-Origin": auth,
+                "Authorization": (
+                    "Basic "
+                    + base64.b64encode(auth.encode()).decode()
+                ),
+                "Accept": "application/xml",
+            },
+        )
+
+        start = perf_counter()
+        http_status = None
+
+        try:
+            with urllib.request.urlopen(
+                request, timeout=self.probe_timeout
+            ) as response:
+                response.read()
+                http_status = response.status
+                status = "ok" if http_status == 200 else "error"
+
+        except urllib.error.HTTPError as error:
+            http_status = error.code
+            status = "http_error"
+
+        except TimeoutError:
+            status = "timeout"
+
+        except urllib.error.URLError as error:
+            status = (
+                "timeout"
+                if isinstance(error.reason, TimeoutError)
+                else "connection_error"
+            )
+
+        except OSError:
+            status = "connection_error"
+
+        return {
+            "status": status,
+            "http_status": http_status,
+            "elapsed_ms": (perf_counter() - start) * 1000,
+        }
+
+    async def probe(self):
+        """Probe the CSE independently of workload requests."""
+        loop = asyncio.get_running_loop()
+        if self._probe_future is not None and not self._probe_future.done():
+            # A timed-out socket operation may still be running. Do not
+            # submit another GET until it actually finishes.
+            return {
+                "status": "busy", "http_status": None, "elapsed_ms": 0.0,
+            }
+
+        self._probe_future = loop.run_in_executor(None, self._probe)
+        start = perf_counter()
+        try:
+            return await asyncio.wait_for(
+                asyncio.shield(self._probe_future), self.probe_timeout
+            )
+        except asyncio.TimeoutError:
+            return {
+                "status": "timeout",
+                "http_status": None,
+                "elapsed_ms": (perf_counter() - start) * 1000,
+            }
