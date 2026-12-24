@@ -1,51 +1,53 @@
-# 預訓練 Random Forest 模型
+# Pretrained Random Forest Model
 
-## 模型來源
+## Model Source
 
-本專案使用作者提供的預訓練 Random Forest（RF）模型，不重新進行模型訓練。
+This project uses the pretrained Random Forest (RF) model provided by the authors of the reference paper without retraining it.
 
-下載來源：
+Download the model from:
 
 https://huggingface.co/Youness35271/QoSModel
 
-下載並解壓縮後，將模型放置於：
+After downloading and extracting the archive, place the model at:
 
 `models/random_forest_model.joblib`
 
-## 模型參數
+## Model Parameters
 
-| 項目 | 數值 |
+| Parameter | Value |
 |---|---|
-| 分類器 | RandomForestClassifier |
-| 輸入特徵數量 | 12 |
-| 決策樹數量 | 300 |
-| 最大深度 | 10 |
+| Classifier | RandomForestClassifier |
+| Number of input features | 12 |
+| Number of trees | 300 |
+| Maximum depth | 10 |
 | Random state | 42 |
-| 分類類別 | 0、1、2 |
-| scikit-learn 版本 | 1.5.2 |
+| Classes | 0, 1, 2 |
+| scikit-learn version | 1.5.2 |
 
-## 模型完整性驗證
+## Model Integrity Verification
 
-本專案使用的模型 SHA256：
+SHA-256 checksum of the model used in this project:
 
 ```
 9c03b1f3a3db0eba0f0bb9c0ffcab0183574872dae4acd1027e24c338b27e521
 ```
 
-請於專案根目錄執行：
+Run the following command from the project root:
 
 ```bash
 sha256sum models/random_forest_model.joblib
 ```
 
-確認輸出的 SHA256 與上述數值一致，以確保實驗使用相同的模型檔案。
+Verify that the checksum matches the value above to ensure that the experiments use the same model file.
 
-## 安全性與授權
+## Security and Licensing
 
-載入 Joblib 序列化模型時可能執行任意程式碼，因此僅應載入可信任來源的模型。
-由於尚未確認模型的重新散布授權，本專案不直接提供模型檔案，請自行從原始來源下載。
+Loading a model serialized with Joblib may execute arbitrary code. Only load models from trusted sources.
 
-## 目前限制
+The model is not included in this repository because its redistribution rights have not been confirmed. Download it directly from the original source.
 
-目前已確認模型可以載入，且輸入特徵名稱、順序及分類類別符合預期。
-部分特徵的前處理方式及數值尺度仍待確認，因此模型載入成功不代表已驗證其在本專案環境中的預測準確率。
+## Limitations
+
+Model loading has been verified, and the input feature names, feature order, and output classes match the expected values.
+
+Some feature preprocessing methods and numerical scales remain unconfirmed. Successful model loading does not establish prediction accuracy in this project's environment.
