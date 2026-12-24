@@ -385,66 +385,44 @@ python3 report.py results/sim_seed11
 ## 9. 動態視覺化
 操作方式見 4 節的 A6。改過 `config.py` 後，重跑三種模式再執行一次 `dashboard.py` 即可更新。動畫中的圓點是依請求量抽樣的示意，不是一點代表一筆請求。
 
-### Paper-inspired QoS-gated control (experimental)
+### 參考論文的 QoS 自適應控制（實驗性功能）
 
-The original mapek mode is unchanged. New comparison modes:
+原本的 `mapek` 模式維持不變，另外新增兩種實驗模式：
 
-- mapek-qos: five matching QoS classifications trigger the rule action.
-- mapek-ml: the same gate triggers one local RF prediction; on
-  missing features or inference failure the rule classification is used.
+- `mapek-qos`：當連續五筆 QoS 分類結果一致，觸發規則式卸載決策。
+- `mapek-ml`：使用相同的觸發條件，呼叫本地端 Random Forest 模型進行一次推論。若特徵資料不足或推論失敗，則採用規則式分類結果。
 
-Both require --backend om2m --probe --mn-pid PID --mn-ram-mb MiB
---qos-cpu-cores N. The ML mode also requires the local model and the
-explicit --rf-symptom, --rf-score, and --trust-model options.
---rf-cpu-cores remains an alias.
+兩種模式皆須指定 `--backend om2m`、`--probe`、`--mn-pid PID`、`--mn-ram-mb MiB` 及 `--qos-cpu-cores N`。ML 模式另外需要指定本地端模型檔案 `--rf-model`，以及 `--rf-symptom`、`--rf-score` 與 `--trust-model`。其中 `--rf-cpu-cores` 與 `--qos-cpu-cores` 為相同參數的不同名稱。
 
-The five-sample gate, post-transition window reset, three-poll dwell,
-and cloud availability check are based on Algorithm 1 and Section 4.2
-of DOI 10.1007/s10922-026-10071-4. A CSEBase GET is only a liveness
-check; it is not a workload RTT or throughput measurement.
+連續五筆取樣的觸發條件、狀態切換後清空視窗、維持至少三個監控週期，以及雲端可用性檢查，皆參考原論文（DOI：10.1007/s10922-026-10071-4）的演算法 1 與第 4.2 節。對 CSEBase 發送 GET 請求僅用於確認 CSE 是否正常回應，不能作為實際工作負載的 RTT 或吞吐量。
 
-**Adaptations and limitations:**
+**實作調整與限制：**
 
-- RTT thresholds default to the paper's 2000 and 4000 ms. The current
-  1500 ms request timeout means successful RTT rarely reaches either;
-  a comparative experiment should use predeclared, calibrated values
-  with --qos-normal-rtt-ms and --qos-critical-rtt-ms for both
-  modes. Defaults must not be interpreted as tuned OM2M thresholds.
-- Critical CPU/RAM >80% or success <90% has priority over other
-  conditions. Normal CPU/RAM <=65% and success >=99% are local
-  definitions of qualitative thresholds; the rest is moderate.
-- The original article uses server-level metrics and distinct
-  latency/RTT; this implementation uses MN process measurements and
-  client-observed successful CIN RTT. The rolling 5-second workload
-  metrics, fixed symptom code, score proxy, timestamp units and
-  published RF artifact's extra feature are not validated reproductions.
-- Full offload stops MN CIN measurements. After five consecutive
-  observations with fresh successful MN GET probes, low high-priority
-  offered demand, and a calm local queue, the controller resumes
-  partial offload without inventing RF inputs. Recovery to all-local
-  processing also requires low total offered demand and a calm queue.
-- If an upward transition is proposed, the IN CSEBase must answer a
-  GET; otherwise the current level is retained and the event logged.
-  This does not guarantee subsequent CIN writes succeed.
-- This prototype invokes the local RF directly instead of the paper's
-  remote prediction API, and routes HTTP requests rather than moving
-  AE registrations, queued CINs or MQTT broker topics. No claim of
-  exact algorithm or model reproduction is made.
+- RTT 門檻預設採用原論文的 2000 ms 與 4000 ms。原本的請求逾時設定為 1500 ms，因此成功請求的 RTT 難以達到上述門檻。進行對照實驗時，應事先確認合理的門檻，並透過 `--qos-normal-rtt-ms` 與 `--qos-critical-rtt-ms` 為兩組實驗設定相同數值。這些預設值並非針對 OM2M 環境調整後的最佳參數。
 
-Use identical QoS thresholds, probes, seeds, load and initial CSE
-state for mapek-qos and mapek-ml. The original mapek can
-remain a supplemental baseline, but it uses different rules.
-rf_decisions.csv / control_decisions.csv record each poll, rule
-class, trigger reason, RF status, planned and actual levels, recovery
-or fallback source, and cloud health check. A not_triggered status
-is expected during steady state or before sustained classification.
-Only status=ok rows represent successful RF inference.
+- 當 CPU 或記憶體使用率超過 80%，或請求成功率低於 90% 時，優先判定為嚴重過載。正常狀態則定義為 CPU 與記憶體使用率不超過 65%，且成功率至少為 99%，其餘完整且未達嚴重過載條件的觀測結果歸類為中度過載。正常狀態的數值門檻為本專案自行設定。
 
-Validation: run python -m unittest discover -s tests -v in the
-requirements-ml.txt environment. The real-model gate test compares
-the triggered prediction to direct inference on the same observation;
-it does not assert a correct overload label. Supply the trusted author
-artifact at models/random_forest_model.joblib (do not commit it).
+- 原論文採用伺服器層級的效能指標，並分別量測 latency 與 RTT。本專案使用 MN-CSE 的行程資源使用率，以及客戶端量測到的成功 CIN 請求 RTT。目前使用的五秒滑動視窗、固定 symptom 編碼、performance score 替代值、timestamp 單位，以及作者模型的額外特徵，均尚未確認與原論文的特徵處理方式完全一致。
+
+- 完全卸載後，MN-CSE 不再接收 CIN 寫入請求，因此缺少本地端工作負載的量測資料。當連續五次觀測均具有近期成功的 MN-CSE GET 探測結果、高優先權流量需求低於門檻，且本地佇列維持低負載時，控制器會先恢復至部分卸載，不會自行產生缺少的 RF 特徵資料。若要完全恢復本地端處理，還須確認整體流量需求與佇列長度均符合恢復條件。
+
+- 當控制器預計提升卸載等級時，必須先確認 IN-CSE 的 CSEBase 能正常回應 GET 請求。若探測失敗，則維持目前的卸載等級並記錄事件。探測成功不代表後續 CIN 寫入一定會成功。
+
+- 本專案直接呼叫本地端 Random Forest 模型，而非透過原論文的遠端預測 API。此外，卸載方式為切換 HTTP 請求的目的地，並未遷移 AE 註冊資源、佇列中的 CIN 或 MQTT Broker 的 Topic。因此，本專案不宣稱完整重現原論文的演算法與模型。
+
+**實驗比較方式：**
+
+`mapek-qos` 與 `mapek-ml` 必須使用相同的 QoS 門檻、探測設定、隨機種子、工作負載及 CSE 初始狀態。原本的 `mapek` 模式可作為補充對照組，但其控制規則與這兩種模式不同。
+
+`rf_decisions.csv` 與 `control_decisions.csv` 會記錄每次監控的規則式分類結果、觸發原因、RF 推論狀態、預計與實際卸載等級、恢復或備援決策來源，以及雲端可用性檢查結果。
+
+系統處於穩定狀態，或尚未達到連續取樣的觸發條件時，出現 `not_triggered` 屬於正常情況。對 RF 推論紀錄而言，只有 `status=ok` 的資料列代表模型成功完成推論。
+
+**功能驗證：**
+
+在依照 `requirements-ml.txt` 安裝套件的環境中，執行 `python -m unittest discover -s tests -v`。真實模型的觸發測試會比較控制器觸發的推論結果與相同觀測資料直接送入模型的推論結果，以確認觸發流程正確，而非驗證過載分類的準確性。
+
+請將可信任的作者模型放置於 `models/random_forest_model.joblib`，不要將模型檔案提交至 Git 儲存庫。
 
 ### 實驗逾時設定（Stage 8）
 
