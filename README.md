@@ -384,3 +384,64 @@ python3 report.py results/sim_seed11
 
 ## 9. 動態視覺化
 操作方式見 4 節的 A6。改過 `config.py` 後，重跑三種模式再執行一次 `dashboard.py` 即可更新。動畫中的圓點是依請求量抽樣的示意，不是一點代表一筆請求。
+
+### Paper-inspired QoS-gated control (experimental)
+
+The original mapek mode is unchanged. New comparison modes:
+
+- mapek-qos: five matching QoS classifications trigger the rule action.
+- mapek-ml: the same gate triggers one local RF prediction; on
+  missing features or inference failure the rule classification is used.
+
+Both require --backend om2m --probe --mn-pid PID --mn-ram-mb MiB
+--qos-cpu-cores N. The ML mode also requires the local model and the
+explicit --rf-symptom, --rf-score, and --trust-model options.
+--rf-cpu-cores remains an alias.
+
+The five-sample gate, post-transition window reset, three-poll dwell,
+and cloud availability check are based on Algorithm 1 and Section 4.2
+of DOI 10.1007/s10922-026-10071-4. A CSEBase GET is only a liveness
+check; it is not a workload RTT or throughput measurement.
+
+**Adaptations and limitations:**
+
+- RTT thresholds default to the paper's 2000 and 4000 ms. The current
+  1500 ms request timeout means successful RTT rarely reaches either;
+  a comparative experiment should use predeclared, calibrated values
+  with --qos-normal-rtt-ms and --qos-critical-rtt-ms for both
+  modes. Defaults must not be interpreted as tuned OM2M thresholds.
+- Critical CPU/RAM >80% or success <90% has priority over other
+  conditions. Normal CPU/RAM <=65% and success >=99% are local
+  definitions of qualitative thresholds; the rest is moderate.
+- The original article uses server-level metrics and distinct
+  latency/RTT; this implementation uses MN process measurements and
+  client-observed successful CIN RTT. The rolling 5-second workload
+  metrics, fixed symptom code, score proxy, timestamp units and
+  published RF artifact's extra feature are not validated reproductions.
+- Full offload stops MN CIN measurements. After five consecutive
+  observations with fresh successful MN GET probes, low high-priority
+  offered demand, and a calm local queue, the controller resumes
+  partial offload without inventing RF inputs. Recovery to all-local
+  processing also requires low total offered demand and a calm queue.
+- If an upward transition is proposed, the IN CSEBase must answer a
+  GET; otherwise the current level is retained and the event logged.
+  This does not guarantee subsequent CIN writes succeed.
+- This prototype invokes the local RF directly instead of the paper's
+  remote prediction API, and routes HTTP requests rather than moving
+  AE registrations, queued CINs or MQTT broker topics. No claim of
+  exact algorithm or model reproduction is made.
+
+Use identical QoS thresholds, probes, seeds, load and initial CSE
+state for mapek-qos and mapek-ml. The original mapek can
+remain a supplemental baseline, but it uses different rules.
+rf_decisions.csv / control_decisions.csv record each poll, rule
+class, trigger reason, RF status, planned and actual levels, recovery
+or fallback source, and cloud health check. A not_triggered status
+is expected during steady state or before sustained classification.
+Only status=ok rows represent successful RF inference.
+
+Validation: run python -m unittest discover -s tests -v in the
+requirements-ml.txt environment. The real-model gate test compares
+the triggered prediction to direct inference on the same observation;
+it does not assert a correct overload label. Supply the trusted author
+artifact at models/random_forest_model.joblib (do not commit it).

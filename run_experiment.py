@@ -8,6 +8,7 @@ from pathlib import Path
 import config as C
 from backends import CapacityModel, OM2MClient
 from controller import Controller
+from qos_controller import QoSController
 from workload import build_schedule, total_duration
 import time
 from monitor import QoSMonitor, process_ram_mb
@@ -89,7 +90,16 @@ async def run(args, probes=None, shadow=None,advisor=None,rf_decisions=None,):
         for client in clients.values():
             client.setup()
 
-    controller = Controller(args.mode)
+    qos_control = args.mode in ("mapek-qos", "mapek-ml")
+    if qos_control:
+        controller = QoSController(
+            args.rf_cpu_cores, args.mn_ram_mb,
+            args.qos_normal_rtt_ms, args.qos_critical_rtt_ms,
+        )
+        if rf_decisions is None:
+            rf_decisions = []
+    else:
+        controller = Controller(args.mode)
     requests, samples = [], []
     arrivals = {"low": 0, "high": 0}
     start = loop.time()
@@ -167,39 +177,46 @@ async def run(args, probes=None, shadow=None,advisor=None,rf_decisions=None,):
                 "local_success_rate_pct": qos["success_rate_pct"], "local_throughput_rps": qos["throughput_rps"],
             }
 
-            rf_level = None
-            result = None
             previous_level = controller.level
 
-            if advisor is not None:
-                result = await asyncio.to_thread(
-                    advisor.predict, sample
+            if qos_control:
+                # Use only a recent, completed MN probe for standby
+                # recovery. Never substitute GET latency for CIN QoS.
+                probe_ok = bool(
+                    probes and probes[-1][3] == "ok"
+                    and 0 <= now - start - probes[-1][1]
+                    <= 2 * C.SAMPLE_INTERVAL
                 )
-                rf_level = result["rf_level"]
-
-            decision_time = loop.time() - start
-
-            level = controller.update(
-                decision_time,
-                rho_total,
-                rho_high,
-                queued,
-                rf_level=rf_level,
-            )
-
-            if result is not None:
+                result = await controller.decide(
+                    sample, rho_total, rho_high, queued, probe_ok,
+                    advisor=advisor, cloud_probe=clients["cloud"].probe,
+                )
+                decision_time = loop.time() - start
+                level = controller.level
                 rf_decisions.append([
                     sample["t"],
                     round(decision_time, 4),
                     previous_level,
-                    advisor.symptom,
-                    advisor.score,
+                    advisor.symptom if advisor is not None else "",
+                    advisor.score if advisor is not None else "",
                     result["status"],
-                    result.get("reason", ""),
+                    result["reason"],
                     result.get("rf_prediction", ""),
                     result.get("inference_ms", ""),
                     level,
+                    result["rule_class"],
+                    result["trigger_reason"],
+                    result["decision_source"],
+                    result["window_samples"],
+                    result["planned_level"],
+                    result["cloud_probe_status"],
+                    result["cloud_probe_ms"],
+                    result["mn_probe_ok"],
                 ])
+            else:
+                level = controller.update(
+                    now - start, rho_total, rho_high, queued
+                )
 
             if shadow is not None:
                 sample["level"] = level
@@ -223,6 +240,16 @@ async def run(args, probes=None, shadow=None,advisor=None,rf_decisions=None,):
                 qos["success_rate_pct"],
                 qos["throughput_rps"],
             ])
+
+            if qos_control:
+                # Do not count missed periods as consecutive observations
+                # or run back-to-back polls after a slow inference/probe.
+                elapsed_ticks = int(
+                    (loop.time() - start) / C.SAMPLE_INTERVAL
+                )
+                if elapsed_ticks > tick:
+                    controller.qos_window.clear()
+                    tick = elapsed_ticks
 
     monitor_task = asyncio.create_task(monitor())
 
@@ -250,7 +277,7 @@ def write_csv(path, header, rows):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mode", choices=["baseline", "naive", "mapek", "mapek-ml"], required=True)
+    parser.add_argument("--mode", choices=["baseline", "naive", "mapek", "mapek-qos", "mapek-ml"], required=True)
     parser.add_argument("--backend", choices=["sim", "om2m"], default="sim")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--out", default="results")
@@ -273,47 +300,56 @@ def main():
     parser.add_argument("--shadow-score", type=float)
     parser.add_argument("--trust-model", action="store_true")
     parser.add_argument("--rf-model")
-    parser.add_argument("--rf-cpu-cores", type=int)
+    parser.add_argument("--rf-cpu-cores", "--qos-cpu-cores",
+                        dest="rf_cpu_cores", type=int)
+    parser.add_argument("--qos-normal-rtt-ms", type=float, default=2000)
+    parser.add_argument("--qos-critical-rtt-ms", type=float, default=4000)
     parser.add_argument("--rf-symptom", type=int, choices=[0, 1, 2])
     parser.add_argument("--rf-score", type=float)
     args = parser.parse_args()
-    if args.mode == "mapek-ml":
-        if args.backend != "om2m":
-            parser.error("ML control requires OM2M")
+    if args.mode in ("mapek-qos", "mapek-ml"):
+        if args.backend != "om2m" or not args.probe:
+            parser.error("QoS control requires OM2M and --probe")
 
         required = {
-            "--rf-model": args.rf_model,
             "--mn-pid": args.mn_pid,
             "--mn-ram-mb": args.mn_ram_mb,
-            "--rf-cpu-cores": args.rf_cpu_cores,
-            "--rf-symptom": args.rf_symptom,
-            "--rf-score": args.rf_score,
+            "--qos-cpu-cores": args.rf_cpu_cores,
         }
-
+        if args.mode == "mapek-ml":
+            required.update({
+                "--rf-model": args.rf_model,
+                "--rf-symptom": args.rf_symptom,
+                "--rf-score": args.rf_score,
+            })
         missing = [
             name for name, value in required.items()
             if value is None or value == ""
         ]
-
         if missing:
-            parser.error(
-                "ML control requires: " + ", ".join(missing)
-            )
+            parser.error("QoS control requires: " + ", ".join(missing))
 
         if (
-            args.mn_pid <= 0
-            or args.rf_cpu_cores <= 0
+            args.mn_pid <= 0 or args.rf_cpu_cores <= 0
             or args.mn_ram_mb <= 0
             or not math.isfinite(args.mn_ram_mb)
-            or not math.isfinite(args.rf_score)
+            or not math.isfinite(args.qos_normal_rtt_ms)
+            or not math.isfinite(args.qos_critical_rtt_ms)
+            or not 0 < args.qos_normal_rtt_ms < args.qos_critical_rtt_ms
         ):
-            parser.error("Invalid ML control parameters")
+            parser.error("Invalid QoS control parameters")
 
+        if args.mode == "mapek-ml" and not math.isfinite(args.rf_score):
+            parser.error("ML control requires a finite score")
         if args.shadow_model:
-            parser.error("Disable shadow mode during ML control")
+            parser.error("Disable shadow mode during QoS control")
 
-    elif args.rf_model:
-        parser.error("--rf-model requires --mode mapek-ml")
+    if args.mode != "mapek-ml" and (
+        args.rf_model or args.rf_symptom is not None
+        or args.rf_score is not None
+    ):
+        parser.error("RF model, symptom and score require --mode mapek-ml")
+
     if args.shadow_model:
         if args.backend != "om2m":
             parser.error("Shadow mode requires OM2M")
@@ -401,11 +437,20 @@ def main():
                 for row in shadow.rows
             ],
         )
-    if advisor is not None:
-        write_csv( folder / "rf_decisions.csv",
-                 ["t", "decision_time", "previous_level", "symptom_encoded",
-                  "performance_score", "status", "reason", "rf_prediction",
-                  "inference_ms", "level", ], rf_decisions, )
+    if args.mode in ("mapek-qos", "mapek-ml"):
+        filename = (
+            "rf_decisions.csv" if advisor is not None
+            else "control_decisions.csv"
+        )
+        write_csv(
+            folder / filename,
+            ["t", "decision_time", "previous_level", "symptom_encoded",
+             "performance_score", "status", "reason", "rf_prediction",
+             "inference_ms", "level", "rule_class", "trigger_reason",
+             "decision_source", "window_samples", "planned_level",
+             "cloud_probe_status", "cloud_probe_ms", "mn_probe_ok"],
+            rf_decisions,
+        )
     print(f"完成：{len(requests)} 筆請求 → {folder}")
 
 

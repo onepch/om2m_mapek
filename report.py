@@ -3,7 +3,7 @@ import csv
 import sys
 from pathlib import Path
 
-MODES = ["baseline", "naive", "mapek"]
+MODES = ["baseline", "naive", "mapek", "mapek-qos", "mapek-ml"]
 
 
 def read(path):
