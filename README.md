@@ -159,7 +159,7 @@ Run `python run_cse.py --help` for additional options.
 
 ### 6. View the results
 
-Results are saved under `results/auto/YYYYMMDD-HHMMSS-seedN/`, with CSE logs in `logs/` and experiment data in `om2m_seedN/`. A paired run produces separate `mapek-qos/` and `mapek-ml/` directories and a comparison plot (`compare.png`).
+Results are saved under `results/auto/YYYYMMDD-HHMMSS-seedN/`, with CSE logs in `logs/` and experiment data in `om2m_seedN/`. Each run generates a comparison plot (`compare.png`) and an interactive dashboard (`dashboard.html`) for replaying request routing, queue length, CPU usage, offload levels, P95 RTT, and failure rate over time. A paired run produces separate `mapek-qos/` and `mapek-ml/` directories under `om2m_seedN/`.
 
 Generate an interactive dashboard (`dashboard.html`) for a single run or across separate `run_cse.py` runs:
 

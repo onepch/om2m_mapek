@@ -281,6 +281,7 @@ def main():
         run_mode(args, mode, out, dirs)
     folder = out / f"om2m_seed{args.seed}"
     subprocess.run([sys.executable, "report.py", str(folder)], cwd=ROOT, check=True)
+    subprocess.run([sys.executable, "dashboard.py", str(folder)], cwd=ROOT, check=True)
     log(f"完成，實驗結果保存在 {folder}")
 
 

@@ -65,7 +65,7 @@ canvas{display:block;width:100%;background:var(--card);border:1px solid var(--li
 <h2>成功 RTT P95（ms）</h2><canvas id="rtt" height="90"></canvas>
 <h2>失敗率（%）</h2><canvas id="fail" height="90"></canvas>
 </main><script>
-const DATA=__DATA__, CAP=__CAP__, STEP=__STEP__;
+const DATA=__DATA__, CAP=__CAP__, STEP=__STEP__, RTT_MAX=__RTT_MAX__;
 const $=id=>document.getElementById(id);
 const css=v=>getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 const names={baseline:"不卸載 baseline",naive:"單一門檻 naive",mapek:"MAPE-K 規則","mapek-qos":"QoS 規則 mapek-qos","mapek-ml":"RF 輔助 mapek-ml"};
@@ -127,7 +127,7 @@ function frame(t){
   const top=Math.ceil(Math.max(...Object.values(DATA).flat().map(s=>s.n.reduce((a,b)=>a+b,0)))/50)*50;
   chart("load",top,[[s=>s.n[0]+s.n[1]+s.n[2]+s.n[3],"--cloud",1],[s=>s.n[0]+s.n[1],"--low",1],[s=>s.n[1],"--high",1]],i,CAP);
   chart("level",2,[[s=>s.lv,"--high"]],i);
-  chart("rtt",1500,[[s=>s.p95,"--low"]],i);
+  chart("rtt",RTT_MAX,[[s=>s.p95,"--low"]],i);
   chart("fail",100,[[s=>s.fail*100,"--high"]],i);
   requestAnimationFrame(frame);
 }
@@ -208,6 +208,17 @@ def parse_args(argv):
     return args
 
 
+def _rtt_max(mode_dirs):
+    timeouts = []
+    for folder in mode_dirs.values():
+        cfg = folder / "run_config.json"
+        if cfg.is_file():
+            val = json.loads(cfg.read_text(encoding="utf-8")).get("request_timeout_s")
+            if isinstance(val, (int, float)) and val > 0:
+                timeouts.append(round(val * 1000))
+    return max(timeouts) if timeouts else 5000
+
+
 def main():
     args = parse_args(sys.argv[1:])
     mode_dirs = {}
@@ -225,8 +236,10 @@ def main():
     out = args.out if args.out is not None else _default_output(args.folders)
     out.parent.mkdir(parents=True, exist_ok=True)
     capacity = round(C.LOCAL_WORKERS / C.SERVICE_TIME)
+    rtt_max = _rtt_max(mode_dirs)
     page = (PAGE.replace("__DATA__", json.dumps(data)).replace("__CAP__", str(capacity))
-            .replace("__STEP__", str(C.SAMPLE_INTERVAL)))
+            .replace("__STEP__", str(C.SAMPLE_INTERVAL))
+            .replace("__RTT_MAX__", str(rtt_max)))
     out.write_text(page, encoding="utf-8")
     print(f"已產生：{out}")
 
