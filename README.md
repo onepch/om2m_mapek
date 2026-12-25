@@ -37,22 +37,28 @@ A MAPE-K-based traffic offloading system for Eclipse OM2M. When the local MN-CSE
 
 ### Docker quick start
 
-On Linux or WSL 2, install Docker Engine with Compose v2 and Buildx. Prepare the extracted OM2M test installation as described in step 3 below. The default path is `../eclipse-om2m-v1-4-1/eclipse-om2m-v1-4-1` relative to the repository. For a different location, export `OM2M_DIR` pointing to the directory containing both CSEs. Stop any host CSEs using that installation before copying it. Use a clean test installation without external database connections.
-
-Run these commands from the repository root as your regular user. The launcher uses sudo for Docker if needed. The initial build requires internet access. The container includes Python, Java and the Python packages.
+On Linux or WSL 2, install Bash and Docker Engine with Compose v2 and Buildx. Run the following commands from the repository root as your regular user. The launcher uses sudo for Docker if needed. No host Python, Java or OM2M installation is required.
 
 ```bash
-# Validate paths and ports without starting the CSEs
+# Optional: build the image and check CSE settings without starting either CSE
 bash docker/run.sh --check
 
-# Run the rule-based experiment
+# Run rule-based control only
 bash docker/run.sh mapek-qos --seed 1
+```
 
-# After completing step 4, compare both modes in one run
+For `mapek-ml` or `pair`, sign in to [Hugging Face](https://huggingface.co/Youness35271/QoSModel), download `random_forest_model.joblib` manually and save it as `models/random_forest_model.joblib`. Follow the [model verification instructions](models/README.md). The launcher checks the SHA-256 digest before starting the experiment. Loading a Joblib file can execute code, so use `--trust-model` only if you trust the source. Docker does not need your Hugging Face credentials.
+
+```bash
+# Compare rule-based and RF-assisted control
 bash docker/run.sh pair --seed 1 --trust-model
 ```
 
-The container runs both CSEs and the Python controller on its own loopback network. It copies the read-only installation once per container and starts IN before MN for each mode. The model directory is mounted read-only. Results and logs remain in the host's `results/auto/` directory after the container exits. See step 6 for the dashboard. For a consistent CPU and RAM reference across machines, pass the same `--cores` and `--ram-mb` values to each run.
+The first build needs internet access. Docker downloads [Eclipse OM2M 1.4.1](https://download.eclipse.org/om2m/releases/1.4.1/), verifies its SHA-256 digest and configures both CSEs in a cached build layer. If the Eclipse server is unavailable, place the original archive at `docker/eclipse-om2m-v1-4-1.zip` before building. Keep the archive out of Git. Docker uses its own installation and ignores the host's `OM2M_DIR`.
+
+The experiment container has only loopback networking and read-only model access. Each mode starts IN-CSE before MN-CSE and resets only the container's private test databases. Results and logs remain under `results/auto/` on the host. For a consistent resource reference, pass the same `--cores` and `--ram-mb` values across runs.
+
+### Local setup without Docker
 
 ### 1. Prepare the environment
 
@@ -85,13 +91,13 @@ Open `results/sim_seed1/dashboard.html` in a browser to view the simulation.
 
 ### 3. Configure Eclipse OM2M
 
-Install Java 8 and download the executable release of [Eclipse OM2M 1.4.1](https://gitlab.eclipse.org/eclipse/om2m/om2m/-/releases). Extract it into a directory containing `in-cse/` and `mn-cse/`, each with `start.sh` and `configuration/config.ini`.
+Install Java 8 and download the executable release of [Eclipse OM2M 1.4.1](https://download.eclipse.org/om2m/releases/1.4.1/eclipse-om2m-v1-4-1.zip). Extract it into a directory containing `in-cse/` and `mn-cse/`, each with `start.sh` and `configuration/config.ini`.
 
 Check the following settings in the two configuration files:
 
 | Configuration key | IN-CSE | MN-CSE |
 |---|---|---|
-| `org.eclipse.om2m.cseType` | `IN` | `MN` |
+| `org.eclipse.om2m.cseType` | `IN-CSE` | `MN` |
 | `org.eclipse.om2m.cseBaseId` | `in-cse` | `mn-cse` |
 | `org.eclipse.om2m.cseBaseName` | `in-name` | `mn-name` |
 | `org.eclipse.equinox.http.jetty.http.port` | `8080` | `8282` |

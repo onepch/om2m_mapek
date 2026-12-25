@@ -7,3 +7,5 @@
 !docker/entrypoint.sh
 **/*.joblib
 **/*.zip
+!docker/prepare.py
+!docker/eclipse-om2m-v1-4-1.zip

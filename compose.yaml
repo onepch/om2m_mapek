@@ -8,12 +8,6 @@ services:
       TZ: Asia/Taipei
     volumes:
       - type: bind
-        source: ${OM2M_DIR:-../eclipse-om2m-v1-4-1/eclipse-om2m-v1-4-1}
-        target: /opt/source
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
         source: ./models
         target: /app/models
         read_only: true

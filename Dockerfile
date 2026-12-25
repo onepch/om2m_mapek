@@ -8,6 +8,7 @@ WORKDIR /app
 COPY requirements-ml.txt ./
 RUN java -version && python -m pip install --no-cache-dir -r requirements-ml.txt matplotlib==3.9.4 \
     && python -c "import sklearn, pandas, matplotlib.pyplot"
+RUN --mount=type=bind,source=docker,target=/build python /build/prepare.py om2m
 COPY *.py ./
 COPY shadow/*.py ./shadow/
 COPY docker/entrypoint.sh /app/docker/entrypoint.sh
