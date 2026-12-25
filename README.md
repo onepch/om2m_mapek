@@ -131,17 +131,7 @@ Run `python run_cse.py --help` for additional options.
 
 ### 6. View the results
 
-Results are saved under `results/auto/YYYYMMDD-HHMMSS-seedN/`, with CSE logs in `logs/` and experiment data in `om2m_seedN/`. A paired run produces separate `mapek-qos/` and `mapek-ml/` directories and a comparison plot (`compare.png`).
-
-Generate an interactive dashboard (`dashboard.html`) for a single run or across separate `run_cse.py` runs:
-
-```bash
-# Single run directory
-python dashboard.py results/auto/YYYYMMDD-HHMMSS-seed1/om2m_seed1
-
-# Combine the latest run of each mode under results/auto (optionally filter by --seed)
-python dashboard.py results/auto --seed 1
-```
+Results are saved under `results/auto/YYYYMMDD-HHMMSS-seedN/`, with CSE logs in `logs/` and experiment data in `om2m_seedN/`. Each run generates a comparison plot (`compare.png`) and an interactive dashboard (`dashboard.html`) for replaying request routing, queue length, CPU usage, offload levels, P95 RTT, and failure rate over time. A paired run produces separate `mapek-qos/` and `mapek-ml/` directories under `om2m_seedN/`.
 
 Compare success rate, mean RTT, P95 RTT, offloading ratio, and state transitions. RTT statistics include successful requests only, so interpret them alongside the success rate. RF predictions and inference times are recorded in `mapek-ml/rf_decisions.csv`.
 
