@@ -21,6 +21,9 @@ A MAPE-K-based traffic offloading system for Eclipse OM2M. When the local MN-CSE
 ├── run_cse.py            # Automated CSE lifecycle management
 ├── report.py             # Experiment summaries and plots
 ├── dashboard.py          # Interactive visualization
+├── Dockerfile            # Python 3.10 and Java 8 runtime
+├── compose.yaml          # Experiment service and bind mounts
+├── docker/               # Container startup scripts
 ├── models/               # Model documentation and storage
 ├── shadow/               # Offline and online shadow evaluation
 ├── tests/                # Unit tests
@@ -31,6 +34,25 @@ A MAPE-K-based traffic offloading system for Eclipse OM2M. When the local MN-CSE
 ---
 
 ## 🚀 Usage
+
+### Docker quick start
+
+On Linux or WSL 2, install Docker Engine with Compose v2 and Buildx. Prepare the extracted OM2M test installation as described in step 3 below. The default path is `../eclipse-om2m-v1-4-1/eclipse-om2m-v1-4-1` relative to the repository. For a different location, export `OM2M_DIR` pointing to the directory containing both CSEs. Stop any host CSEs using that installation before copying it. Use a clean test installation without external database connections.
+
+Run these commands from the repository root as your regular user. The launcher uses sudo for Docker if needed. The initial build requires internet access. The container includes Python, Java and the Python packages.
+
+```bash
+# Validate paths and ports without starting the CSEs
+bash docker/run.sh --check
+
+# Run the rule-based experiment
+bash docker/run.sh mapek-qos --seed 1
+
+# After completing step 4, compare both modes in one run
+bash docker/run.sh pair --seed 1 --trust-model
+```
+
+The container runs both CSEs and the Python controller on its own loopback network. It copies the read-only installation once per container and starts IN before MN for each mode. The model directory is mounted read-only. Results and logs remain in the host's `results/auto/` directory after the container exits. See step 6 for the dashboard. For a consistent CPU and RAM reference across machines, pass the same `--cores` and `--ram-mb` values to each run.
 
 ### 1. Prepare the environment
 

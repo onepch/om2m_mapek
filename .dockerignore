@@ -1,0 +1,9 @@
+**
+!requirements-ml.txt
+!*.py
+!shadow/
+!shadow/*.py
+!docker/
+!docker/entrypoint.sh
+**/*.joblib
+**/*.zip
