@@ -59,7 +59,17 @@ def normalize_ram(rss_mb, capacity_mb):
 
 
 def prepare_metrics(sample, cpu_cores, ram_capacity_mb):
-    """Prepare metrics without assuming the RF input units."""
+    """Prepare metrics under local unit assumptions for RF conversion.
+
+    Unconfirmed assumptions relative to the reference paper/model:
+    - timestamp: uses wall-clock Unix seconds in om2m mode (epoch ms vs relative
+      seconds is unconfirmed).
+    - rtt_ms / rtt_seconds: derived from the 5s sliding-window mean of
+      successful client-side local CIN writes (paper measured server-side
+      latency and RTT separately).
+    - cpu_pct / ram_pct: MN-CSE process usage divided by host capacity rather
+      than host-wide utilization.
+    """
     rtt_ms = read_number(sample["local_rtt_ms"])
 
     return {
@@ -109,6 +119,14 @@ def validate_features(features):
     return values
 
 def build_features(metrics, symptom, score):
+    """Build the 12-feature vector expected by the pretrained RF.
+
+    Unconfirmed assumptions:
+    - rtt is mapped to seconds while latency uses milliseconds from the same
+      client-side RTT measurement.
+    - symptom_encoded and performance_score are fixed CLI constants for a run
+      because the original dynamic encoding/formula is unknown.
+    """
     if any(value is None for value in metrics.values()):
         return None
 

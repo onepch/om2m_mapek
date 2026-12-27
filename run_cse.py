@@ -209,6 +209,8 @@ def run_mode(args, mode, out, dirs):
             "--mode", mode, "--seed", str(args.seed), "--out", str(out),
             "--mn-pid", str(local[1]), "--mn-ram-mb", str(args.ram_mb),
             "--probe", "--request-timeout", "5", "--probe-timeout", "0.3",
+            "--pool-mode", args.pool_mode,
+            "--pool-workers", str(args.pool_workers),
             "--progress",
         ]
         if mode in PAIR:
@@ -232,6 +234,15 @@ def run_mode(args, mode, out, dirs):
     check_ports()
 
 
+def postprocess(folder, modes, trust_model=False):
+    subprocess.run([sys.executable, "report.py", str(folder)], cwd=ROOT, check=True)
+    subprocess.run([sys.executable, "dashboard.py", str(folder)], cwd=ROOT, check=True)
+    diag_cmd = [sys.executable, "diagnose.py", str(folder)]
+    if "mapek-ml" in modes and trust_model and model_matches():
+        diag_cmd += ["--model", str(MODEL), "--trust-model"]
+    subprocess.run(diag_cmd, cwd=ROOT, check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", nargs="?", choices=["pair", "baseline", "naive", "mapek", *PAIR])
@@ -246,12 +257,20 @@ def main():
     parser.add_argument("--ram-mb", type=int, default=ram)
     parser.add_argument("--trust-model", action="store_true", help="確認信任模型來源")
     parser.add_argument("--recovery-policy", choices=["original", "rule"], default="original")
+    parser.add_argument("--pool-mode", choices=["shared", "split"], default="shared",
+                        help="共用或平分 MN/IN POST 執行緒池")
+    parser.add_argument("--pool-workers", type=int, default=64,
+                        help="MN 與 IN 的 POST 總執行緒數")
     args = parser.parse_args()
     if not args.mode and not args.check:
         parser.error("請指定實驗模式，或使用 --check 檢查設定")
     modes = PAIR if args.mode == "pair" else (args.mode,)
     if args.cores <= 0 or args.ram_mb <= 0 or args.warmup < 0:
         parser.error("核心數、記憶體須為正數，暖機秒數不可為負")
+    if args.pool_workers <= 0:
+        parser.error("--pool-workers 必須是正整數")
+    if args.pool_mode == "split" and args.pool_workers < 2:
+        parser.error("--pool-mode split 至少需要 2 個執行緒")
     if args.startup_timeout <= 0:
         parser.error("--startup-timeout 必須是正整數")
     if args.check:
@@ -280,8 +299,7 @@ def main():
     for mode in modes:
         run_mode(args, mode, out, dirs)
     folder = out / f"om2m_seed{args.seed}"
-    subprocess.run([sys.executable, "report.py", str(folder)], cwd=ROOT, check=True)
-    subprocess.run([sys.executable, "dashboard.py", str(folder)], cwd=ROOT, check=True)
+    postprocess(folder, modes, trust_model=args.trust_model)
     log(f"完成，實驗結果保存在 {folder}")
 
 

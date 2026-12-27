@@ -60,13 +60,20 @@ class OM2MClient:
 
     pool = ThreadPoolExecutor(max_workers=64)  # 固定大小，不隨 CPU 核心數改變
 
-    def __init__(self, base_url, cse_id, cse_name, timeout, probe_timeout=None):
+    def __init__(self, base_url, cse_id, cse_name, timeout, probe_timeout=None,
+                 executor=None):
         self.root = f"{base_url}/~/{cse_id}/{cse_name}"
         self.timeout = timeout
         self.probe_timeout = timeout if probe_timeout is None else probe_timeout
+        self.executor = self.pool if executor is None else executor
         self._probe_future = None
 
-    def _post(self, url, ty, body):
+    def _post_detail(self, url, ty, body, trace=None):
+        started = perf_counter()
+        if trace is not None:
+            trace["started_at"] = started
+            trace["queue_ms"] = (started - trace["submitted_at"]) * 1000
+
         auth = "admin:admin"
         request = urllib.request.Request(url, data=body.encode(), method="POST", headers={
             "X-M2M-Origin": auth,
@@ -74,13 +81,40 @@ class OM2MClient:
             "Content-Type": f"application/xml;ty={ty}",
             "Accept": "application/xml",
         })
+        http_status = 0
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                return response.status
+                http_status = response.status
+                reason = "ok" if http_status == 201 else f"http_{http_status}"
         except urllib.error.HTTPError as error:
-            return error.code
-        except OSError:  # 連線失敗或逾時
-            return 0
+            http_status = error.code
+            reason = f"http_{error.code}"
+        except TimeoutError:
+            reason = "socket_timeout"
+        except urllib.error.URLError as error:
+            reason = (
+                "socket_timeout"
+                if isinstance(error.reason, TimeoutError)
+                else "url_error"
+            )
+        except OSError:
+            reason = "os_error"
+
+        http_ms = (perf_counter() - started) * 1000
+        if trace is not None:
+            trace["http_ms"] = http_ms
+            trace["http_status"] = http_status
+            trace["reason"] = reason
+        return {
+            "ok": http_status == 201,
+            "http_status": http_status,
+            "queue_ms": trace["queue_ms"] if trace is not None else 0.0,
+            "http_ms": http_ms,
+            "reason": reason,
+        }
+
+    def _post(self, url, ty, body):
+        return self._post_detail(url, ty, body)["http_status"]
 
     def setup(self):
         """建立 AE 與兩個 container；409 代表已存在。"""
@@ -96,13 +130,21 @@ class OM2MClient:
             if status not in (201, 409):
                 raise RuntimeError(f"建立資源失敗 HTTP {status}: {url}")
 
-    async def write(self, priority, value):
+    async def write_detail(self, priority, value, trace=None):
         body = (f"<m2m:cin {NS}><cnf>text/plain:0</cnf>"
                 f"<con>{escape(value)}</con></m2m:cin>")
         url = f"{self.root}/LOADTEST/{priority}"
+        if trace is None:
+            trace = {}
+        trace["submitted_at"] = perf_counter()
         loop = asyncio.get_running_loop()
-        status = await loop.run_in_executor(self.pool, self._post, url, 4, body)
-        return status == 201
+        return await loop.run_in_executor(
+            self.executor, self._post_detail, url, 4, body, trace
+        )
+
+    async def write(self, priority, value):
+        result = await self.write_detail(priority, value)
+        return result["ok"]
 
     def _probe(self):
         """Measure the response time of a CSE GET request."""

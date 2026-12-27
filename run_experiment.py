@@ -13,6 +13,8 @@ from controller import Controller
 from qos_controller import QoSController
 from workload import build_schedule, total_duration
 import time
+from concurrent.futures import ThreadPoolExecutor
+from time import perf_counter
 from monitor import QoSMonitor, process_ram_mb
 import math
 from shadow.online_shadow import OnlineShadow, SHADOW_FIELDS
@@ -84,16 +86,60 @@ def deadline_status(raw_status, elapsed_s, timeout_s):
     return "timeout" if elapsed_s > timeout_s else raw_status
 
 
+def _pool_allocation(pool_mode, pool_workers):
+    if pool_mode == "split":
+        local_workers = pool_workers // 2
+        return local_workers, pool_workers - local_workers
+    return pool_workers, pool_workers
+
+
+def _extract_http_trace(trace, raw_status, status, now_pc):
+    if "http_status" in trace:
+        queue_ms = round(trace.get("queue_ms", 0.0), 2)
+        http_ms = round(trace.get("http_ms", 0.0), 2)
+        http_status = trace["http_status"]
+        reason = trace.get("reason", raw_status)
+        if status == "timeout" and reason == "ok":
+            reason = "http_deadline_timeout"
+        return queue_ms, http_ms, http_status, reason
+    if "started_at" in trace:
+        queue_ms = round(trace["queue_ms"], 2)
+        http_ms = round((now_pc - trace["started_at"]) * 1000, 2)
+        return queue_ms, http_ms, "", "http_deadline_timeout"
+    if "submitted_at" in trace:
+        queue_ms = round((now_pc - trace["submitted_at"]) * 1000, 2)
+        return queue_ms, 0.0, "", "pool_queue_timeout"
+    if raw_status == "rejected":
+        return "", "", "", "capacity_rejected"
+    if status == "timeout":
+        return "", "", "", f"{trace.get('stage', 'unknown')}_timeout"
+    return "", "", "", raw_status
+
+
 async def run(args, probes=None, shadow=None,advisor=None,rf_decisions=None,):
     loop = asyncio.get_running_loop()
     local = CapacityModel(C.LOCAL_WORKERS, C.SERVICE_TIME, C.QUEUE_LIMIT)
     cloud = CapacityModel(C.CLOUD_WORKERS, C.SERVICE_TIME, C.QUEUE_LIMIT)
     clients = {}
+    created_executors = []
     if args.backend == "om2m":
+        pool_mode = getattr(args, "pool_mode", "shared")
+        pool_workers = getattr(args, "pool_workers", 64)
+        local_workers, cloud_workers = _pool_allocation(pool_mode, pool_workers)
+        if pool_mode == "split":
+            local_exec = ThreadPoolExecutor(max_workers=local_workers)
+            cloud_exec = ThreadPoolExecutor(max_workers=cloud_workers)
+            created_executors = [local_exec, cloud_exec]
+        else:
+            shared_exec = ThreadPoolExecutor(max_workers=pool_workers)
+            local_exec = cloud_exec = shared_exec
+            created_executors = [shared_exec]
         clients = {
             "local": OM2MClient(args.mn_url, args.mn_id, args.mn_name, args.request_timeout, args.probe_timeout),
             "cloud": OM2MClient(args.in_url, args.in_id, args.in_name, args.request_timeout, args.probe_timeout),
         }
+        clients["local"].executor = local_exec
+        clients["cloud"].executor = cloud_exec
         for client in clients.values():
             client.setup()
 
@@ -115,34 +161,49 @@ async def run(args, probes=None, shadow=None,advisor=None,rf_decisions=None,):
     qos_monitor = QoSMonitor(window_seconds=5.0)
     qos_monitor.started_at = start
 
-    async def serve(route, priority):
+    async def serve(route, priority, trace):
         if route == "cloud":
+            trace["stage"] = "cloud_delay"
             await asyncio.sleep(C.CLOUD_NET_DELAY)
+        trace["stage"] = "capacity_queue"
         model = local if route == "local" else cloud
         if not await model.process():
             return "rejected"
         # 真實寫入放在 worker 之外，容量模型才不受主機快慢影響
-        if clients and not await clients[route].write(priority, "23.5"):
-            return "error"
+        if clients:
+            trace["stage"] = "http_pool"
+            client = clients[route]
+            if hasattr(client, "write_detail"):
+                result = await client.write_detail(priority, "23.5", trace=trace)
+                if not result["ok"]:
+                    return "error"
+            elif not await client.write(priority, "23.5"):
+                return "error"
         return "ok"
 
     async def send(phase, priority):
         sent = loop.time()
         arrivals[priority] += 1
         route, level = controller.route(priority), controller.level
+        trace = {}
         try:
             raw_status = await asyncio.wait_for(
-                serve(route, priority), args.request_timeout
+                serve(route, priority, trace), args.request_timeout
             )
         except asyncio.TimeoutError:
             raw_status = "timeout"
         finished = loop.time()
+        now_pc = perf_counter()
         elapsed = finished - sent
         status = deadline_status(raw_status, elapsed, args.request_timeout)
         rtt_ms = elapsed * 1000
+        queue_ms, http_ms, http_status, detail_reason = _extract_http_trace(
+            trace, raw_status, status, now_pc
+        )
 
         requests.append([round(sent - start, 4), phase, priority, route, level,
-                         status, round(rtt_ms, 2), raw_status])
+                         status, round(rtt_ms, 2), raw_status,
+                         queue_ms, http_ms, http_status, detail_reason])
 
         qos_monitor.record(finished, route, status, rtt_ms)
 
@@ -279,14 +340,18 @@ async def run(args, probes=None, shadow=None,advisor=None,rf_decisions=None,):
         probe_tasks.append(
             asyncio.create_task(collect_probes(clients["local"], controller, start, probes,))
         )
-    tasks = []
-    for at, phase, priority in build_schedule(args.seed):
-        await asyncio.sleep(max(0, start + at - loop.time()))
-        tasks.append(asyncio.create_task(send(phase, priority)))
-    await asyncio.gather(*tasks, monitor_task, *probe_tasks)
-    if shadow is not None:
-        await shadow.finish()
-    return requests, samples
+    try:
+        tasks = []
+        for at, phase, priority in build_schedule(args.seed):
+            await asyncio.sleep(max(0, start + at - loop.time()))
+            tasks.append(asyncio.create_task(send(phase, priority)))
+        await asyncio.gather(*tasks, monitor_task, *probe_tasks)
+        if shadow is not None:
+            await shadow.finish()
+        return requests, samples
+    finally:
+        for executor in created_executors:
+            executor.shutdown(wait=False)
 
 
 def write_csv(path, header, rows):
@@ -315,6 +380,10 @@ def main():
     parser.add_argument("--probe-timeout", type=positive_seconds,
                         default=C.CLIENT_TIMEOUT,
                         help="Independent GET probe deadline in seconds")
+    parser.add_argument("--pool-mode", choices=("shared", "split"), default="shared",
+                        help="Share one POST executor across MN/IN or split equally")
+    parser.add_argument("--pool-workers", type=int, default=64,
+                        help="Total POST executor workers across MN and IN")
     parser.add_argument("--progress", action="store_true",
                         help="Print experiment progress every 10 seconds")
     parser.add_argument("--mn-url", default="http://127.0.0.1:8282")
@@ -347,6 +416,10 @@ def main():
     parser.add_argument("--rf-symptom", type=int, choices=[0, 1, 2])
     parser.add_argument("--rf-score", type=float)
     args = parser.parse_args()
+    if args.pool_workers <= 0:
+        parser.error("--pool-workers must be positive")
+    if args.pool_mode == "split" and args.pool_workers < 2:
+        parser.error("--pool-mode split requires at least 2 --pool-workers")
     if (args.recovery_policy == "rule"
             and args.mode not in ("mapek-qos", "mapek-ml")):
         parser.error("--recovery-policy rule requires mapek-qos or mapek-ml")
@@ -463,12 +536,19 @@ def main():
 
     folder = Path(args.out) / f"{args.backend}_seed{args.seed}" / args.mode
     folder.mkdir(parents=True, exist_ok=True)
+    local_pool_workers, cloud_pool_workers = _pool_allocation(
+        args.pool_mode, args.pool_workers
+    )
     metadata = {
         "mode": args.mode, "backend": args.backend, "seed": args.seed,
         "request_timeout_s": args.request_timeout,
         "deadline_metric": "client_elapsed_unrounded",
         "recovery_policy": args.recovery_policy,
         "probe_timeout_s": args.probe_timeout,
+        "pool_mode": args.pool_mode,
+        "pool_workers": args.pool_workers,
+        "local_pool_workers": local_pool_workers if args.backend == "om2m" else None,
+        "cloud_pool_workers": cloud_pool_workers if args.backend == "om2m" else None,
         "qos_normal_rtt_ms": args.qos_normal_rtt_ms,
         "qos_critical_rtt_ms": args.qos_critical_rtt_ms,
         "sample_interval_s": C.SAMPLE_INTERVAL,
@@ -481,7 +561,8 @@ def main():
     )
     write_csv(folder / "requests.csv",
               ["t", "phase", "priority", "route", "level", "status", "rtt_ms",
-               "raw_status"],
+               "raw_status", "queue_ms", "http_ms", "http_status",
+               "detail_reason"],
               sorted(requests))
     write_csv(folder / "samples.csv",
               ["t", "level", "rho_total", "rho_high", "local_queue",
