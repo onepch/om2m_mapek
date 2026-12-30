@@ -2,6 +2,7 @@ import asyncio
 import csv
 import json
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -9,10 +10,11 @@ from unittest.mock import patch
 
 import config as C
 from controller import Controller
-from diagnose import inspect_rf_decisions
+from diagnose import build_diagnostics_payload, inspect_rf_decisions, write_diagnostics_html
 from feature_adapter import RF_FEATURES
 from qos_controller import QoSController
 import report
+import run_cse
 import run_experiment as runner
 
 
@@ -178,8 +180,17 @@ class ControllerAblationAndPenaltyTest(unittest.IsolatedAsyncioTestCase):
 
 class DiagnoseRFSensitivityTest(unittest.TestCase):
     def test_flip_summary_uses_model_predict_baseline_and_tracks_mismatch(self):
+        class FakeTree:
+            node_count = 3
+            feature = [RF_FEATURES.index("timestamp"), RF_FEATURES.index("ram"), RF_FEATURES.index("throughput")]
+            threshold = [1723921152.0, 83.6, 1.2]
+
+        class FakeEstimator:
+            tree_ = FakeTree()
+
         class FakeInnerModel:
             feature_importances_ = [0.05] * (len(RF_FEATURES) - 1) + [0.45]
+            estimators_ = [FakeEstimator()]
 
         class FakeModel:
             model = FakeInnerModel()
@@ -227,6 +238,53 @@ class DiagnoseRFSensitivityTest(unittest.TestCase):
             self.assertEqual(rep["flip_summary"]["score1"]["flips"], 0)
             self.assertEqual(rep["feature_importances"][0]["feature"], "performance_score")
             self.assertAlmostEqual(rep["feature_importances"][0]["importance"], 0.45)
+            self.assertEqual(rep["ood_summary"]["timestamp"]["above_max"], 1)
+            self.assertEqual(rep["ood_summary"]["ram"]["below_min"], 1)
+            self.assertEqual(rep["ood_summary"]["throughput"]["above_max"], 1)
+            ts_bound = next(b for b in rep["tree_feature_bounds"] if b["feature"] == "timestamp")
+            self.assertIn("2024-08-17", ts_bound["utc_span"])
+
+            payload, _, _ = build_diagnostics_payload(run_dir, label="mapek-ml", model=FakeModel())
+            self.assertTrue(any("模型分佈外特徵 (OOD)" in v for v in payload["rf_verdicts"]))
+            html_path = write_diagnostics_html([payload], run_dir / "diagnostics.html")
+            html_text = html_path.read_text(encoding="utf-8")
+            self.assertIn("RF 模型樹切分範圍 vs 實測輸入", html_text)
+            self.assertIn("oodTable", html_text)
+
+    def test_run_cse_ml_guardrails_enables_floor_and_rule_recovery(self):
+        with TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            seen = []
+
+            def fake_run_mode(args, mode, out, dirs, seed=None, log_prefix=None, subdir=None):
+                seen.append((mode, args.overload_floor, args.recovery_policy, subdir))
+                mdir = out / (subdir or f"om2m_seed{seed}") / mode
+                mdir.mkdir(parents=True, exist_ok=True)
+                (mdir / "run_config.json").write_text("{}", encoding="utf-8")
+
+            with (
+                patch.object(run_cse, "ROOT", tmp_path),
+                patch.object(run_cse, "check_installation", return_value={}),
+                patch.object(run_cse, "check_ports"),
+                patch.object(run_cse, "model_matches", return_value=True),
+                patch.object(run_cse, "run_mode", side_effect=fake_run_mode),
+                patch.object(run_cse, "postprocess"),
+                patch.object(
+                    sys, "argv",
+                    ["run_cse.py", "trio", "--seed", "1", "--trust-model", "--ml-guardrails"],
+                ),
+            ):
+                (tmp_path / "run_experiment.py").write_text("", encoding="utf-8")
+                run_cse.main()
+
+            self.assertEqual(
+                seen,
+                [
+                    ("baseline", True, "rule", "om2m_seed1_floor"),
+                    ("mapek-qos", True, "rule", "om2m_seed1_floor"),
+                    ("mapek-ml", True, "rule", "om2m_seed1_floor"),
+                ],
+            )
 
 
 if __name__ == "__main__":

@@ -178,6 +178,7 @@ Key control and experiment flags (also supported in `bash docker/run.sh` and `ru
 - `--rule-cpu-cores` / `--rule-ram-mb`: optional container quota denominators used **only** by the QoS rules (`--cores` / `--ram-mb` still scale RF features so the pretrained model inputs stay consistent; if omitted, rules use host capacity).
 - `--overload-floor`: in `mapek-ml`, prevents the RF model from returning a level lower than the rule-triggered overload level (by default RF may override freely as in Stage 8).
 - `--recovery-policy rule`: keeps rule-gated recovery in both `mapek-qos` and `mapek-ml`.
+- `--ml-guardrails` (in `run_cse.py`): Option A preset enabling both `--overload-floor` and `--recovery-policy rule` while preserving the original pretrained RF model and real `time.time()` timestamps for honest OOD diagnostics in `diagnose.py`.
 - `--order rotate|fixed` and `--seeds ...`: rotates mode execution order per seed in `trio` and writes `batch_summary.csv` via `report.py --batch`.
 - `--switch-penalty-ms` / `--tag` (and `--no-window`, `--no-hysteresis`, `--no-dwell` for `mapek`, `--overload-floor` for `mapek-ml`): opt-in switching delay, overload floor, and ablation switches automatically append suffixes (such as `_sp200ms`, `_nowin`, `_floor`) to `<backend>_seed<N>` so runs never overwrite defaults.
 

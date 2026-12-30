@@ -2,6 +2,7 @@
 import argparse
 from collections import Counter
 import csv
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 
@@ -141,6 +142,70 @@ def summarize_http(run_dir):
     }
 
 
+def _inspect_tree_bounds(model, records):
+    """Inspect RF tree split thresholds vs observed features to detect OOD / time leakage."""
+    inner_model = getattr(model, "model", None)
+    estimators = getattr(inner_model, "estimators_", None)
+    if inner_model is None or not estimators:
+        return [], {}
+
+    importances = list(getattr(inner_model, "feature_importances_", [0.0] * len(RF_FEATURES)))
+    splits_by_idx = {i: [] for i in range(len(RF_FEATURES))}
+    for est in estimators:
+        tree = getattr(est, "tree_", None)
+        if tree is None:
+            continue
+        feats = tree.feature
+        thresh = tree.threshold
+        for node_i in range(tree.node_count):
+            f_idx = int(feats[node_i])
+            if 0 <= f_idx < len(RF_FEATURES):
+                splits_by_idx[f_idx].append(float(thresh[node_i]))
+
+    feat_rows = [r["features"] for r in records if r.get("features") is not None]
+    bounds = []
+    ood_summary = {}
+    for idx, name in enumerate(RF_FEATURES):
+        vals = splits_by_idx[idx]
+        min_s = min(vals) if vals else None
+        max_s = max(vals) if vals else None
+        obs = [float(fr[name]) for fr in feat_rows if fr.get(name) is not None]
+        obs_min = min(obs) if obs else None
+        obs_max = max(obs) if obs else None
+        below = sum(1 for v in obs if min_s is not None and v < min_s)
+        above = sum(1 for v in obs if max_s is not None and v > max_s)
+        entry = {
+            "feature": name,
+            "importance": float(importances[idx]) if idx < len(importances) else 0.0,
+            "splits": len(vals),
+            "min_split": min_s,
+            "max_split": max_s,
+            "obs_total": len(obs),
+            "obs_min": obs_min,
+            "obs_max": obs_max,
+            "below_min": below,
+            "above_max": above,
+        }
+        if name == "timestamp" and min_s is not None and max_s is not None:
+            try:
+                t0 = datetime.fromtimestamp(min_s, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ")
+                t1 = datetime.fromtimestamp(max_s, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ")
+                entry["utc_span"] = f"{t0} ~ {t1} ({max_s - min_s:.0f}s)"
+            except (OverflowError, OSError, ValueError):
+                pass
+        bounds.append(entry)
+        if obs and (below or above):
+            ood_summary[name] = {
+                "below_min": below,
+                "above_max": above,
+                "total": len(obs),
+                "min_split": min_s,
+                "max_split": max_s,
+            }
+    bounds.sort(key=lambda item: -item["importance"])
+    return bounds, ood_summary
+
+
 def inspect_rf_decisions(run_dir, model=None):
     """Match triggered decisions with reconstructed 12-feature RF inputs."""
     cfg_path = run_dir / "run_config.json"
@@ -238,6 +303,7 @@ def inspect_rf_decisions(run_dir, model=None):
             ],
             key=lambda item: -item["importance"],
         )
+    tree_feature_bounds, ood_summary = _inspect_tree_bounds(model, records)
 
     return {
         "config": config,
@@ -255,6 +321,8 @@ def inspect_rf_decisions(run_dir, model=None):
             "compared": recorded_compared,
         },
         "feature_importances": feature_importances,
+        "tree_feature_bounds": tree_feature_bounds,
+        "ood_summary": ood_summary,
     }
 
 
@@ -316,6 +384,21 @@ def _rf_verdicts(rf_report):
     if imps:
         top3 = ", ".join(f"{item['feature']}={item['importance']:.3f}" for item in imps[:3])
         verdicts.append(f"RF 前三大特徵重要度：{top3}")
+    ood = rf_report.get("ood_summary") or {}
+    if ood:
+        bounds_map = {b["feature"]: b for b in rf_report.get("tree_feature_bounds", [])}
+        ood_parts = []
+        for fname, info in ood.items():
+            detail = []
+            if info["below_min"]:
+                detail.append(f"{info['below_min']}/{info['total']} 低於下限 {info['min_split']:.4g}")
+            if info["above_max"]:
+                detail.append(f"{info['above_max']}/{info['total']} 高於上限 {info['max_split']:.4g}")
+            span = bounds_map.get(fname, {}).get("utc_span")
+            if span:
+                detail.append(f"訓練時間窗 {span}")
+            ood_parts.append(f"{fname} ({'、'.join(detail)})")
+        verdicts.append("模型分佈外特徵 (OOD)：" + "；".join(ood_parts))
     return verdicts
 
 
@@ -374,6 +457,18 @@ def _print_rf_report(report):
             for item in report["feature_importances"]
         )
         print("  feature_importances:", imp_str)
+    if report.get("tree_feature_bounds"):
+        print("  tree_feature_bounds vs observed:")
+        for b in report["tree_feature_bounds"]:
+            if not b["splits"]:
+                continue
+            obs_txt = f"[{b['obs_min']:.4g}, {b['obs_max']:.4g}]" if b["obs_total"] else "-"
+            extra = f" ({b['utc_span']})" if b.get("utc_span") else ""
+            print(
+                f"    {b['feature']:<28} imp={b['importance']:.3f} "
+                f"splits=[{b['min_split']:.4g}, {b['max_split']:.4g}]{extra} "
+                f"obs={obs_txt} below={b['below_min']} above={b['above_max']}"
+            )
 
 
 HTML_PAGE = r"""<!doctype html>
@@ -445,6 +540,8 @@ th{color:var(--mut);font-weight:600;position:sticky;top:0;background:var(--card)
     <span><i class="dot" style="background:var(--err)"></i>雲端不可達擋下 (cloud_unavailable)</span>
   </div>
   <canvas id="rfTimeline" height="210"></canvas>
+  <h3>RF 模型樹切分範圍 vs 實測輸入（時間洩漏 / 分佈外 OOD 檢查）</h3>
+  <div class="scroll" style="max-height:260px;margin-bottom:12px"><table id="oodTable"></table></div>
   <h3>觸發與非 hold 決策逐筆對照（含 12 特徵數值與敏感度測試）</h3>
   <div class="scroll"><table id="rfTable"></table></div>
 </div>
@@ -593,6 +690,22 @@ function drawRFTimeline(run){
   });
 }
 
+function renderOodTable(run){
+  const bounds=run.rf.tree_feature_bounds||[], tbl=$("oodTable");
+  if(!bounds.length){tbl.innerHTML="<tr><td class='muted'>未提供 --model，略過樹切分範圍與 OOD 檢查</td></tr>";return;}
+  const fmt=v=>(v===null||v===undefined)?"-":Math.abs(v)>=1e6?v.toExponential(4):Number(v).toFixed(4).replace(/\.?0+$/,"");
+  const head="<tr><th>特徵</th><th>重要度</th><th>模型切分範圍 [min, max]</th><th>實測輸入 [min, max]</th><th>OOD (低於/高於)</th></tr>";
+  const rows=bounds.map(b=>{
+    const span=b.utc_span?`<div class="muted">${b.utc_span}</div>`:"";
+    const rng=b.splits?`[${fmt(b.min_split)}, ${fmt(b.max_split)}]${span}`:"-";
+    const obs=b.obs_total?`[${fmt(b.obs_min)}, ${fmt(b.obs_max)}]`:"-";
+    const oodCnt=(b.below_min||0)+(b.above_max||0);
+    const oodTxt=b.obs_total?(oodCnt?`<span class="bad">${b.below_min} / ${b.above_max} (${b.obs_total})</span>`:`0 / 0 (${b.obs_total})`):"-";
+    return `<tr><td>${b.feature}</td><td>${(b.importance*100).toFixed(1)}%</td><td>${rng}</td><td>${obs}</td><td>${oodTxt}</td></tr>`;
+  }).join("");
+  tbl.innerHTML=head+rows;
+}
+
 function renderTable(run){
   const recs=run.rf.records, tbl=$("rfTable");
   if(!recs.length){tbl.innerHTML="<tr><td class='muted'>無觸發或非 hold 決策紀錄</td></tr>";return;}
@@ -601,7 +714,7 @@ function renderTable(run){
     const f=r.features;
     const feat=f?`ts=${f.timestamp.toFixed(0)} rtt=${f.rtt.toFixed(2)}s lat=${f.latency.toFixed(0)}ms cpu=${f.cpu.toFixed(1)}% ram=${f.ram.toFixed(1)}% <span class="${f['success rate']<90?'bad':''}">sr=${f['success rate'].toFixed(1)}%</span> thr=${f.throughput.toFixed(1)} sym=${f.symptom_encoded} score=${f.performance_score}`:"<span class='muted'>無完整特徵（缺 local_rtt_ms 或為 standby_recovery）</span>";
     const sens=r.sensitivity?`<div class='muted'>敏感度：${Object.entries(r.sensitivity).map(([k,v])=>k+"→L"+v).join(" ")}</div>`:"";
-    const badgeCol=r.decision_source==="rf"?"--pool":r.decision_source==="cloud_unavailable"?"--err":r.decision_source==="rule_fallback"?"--http":r.decision_source==="standby_recovery"?"--ok":"--rej";
+    const badgeCol=r.decision_source==="rf"?"--pool":r.decision_source==="overload_floor"?"--rf":r.decision_source==="cloud_unavailable"?"--err":(r.decision_source==="rule_fallback"||r.decision_source==="recovery_guard")?"--http":(r.decision_source==="standby_recovery"||r.decision_source==="rule_recovery")?"--ok":"--rej";
     return `<tr><td>${r.t}</td><td>L${r.previous_level} → L${r.level}</td><td>${r.rule_class}</td><td>${r.rf_prediction||"-"}</td><td>${r.planned_level}</td><td><span class="pill" style="background:var(${badgeCol})">${r.decision_source}</span></td><td>${r.status}${r.reason?" / "+r.reason:""}</td><td>${r.cloud_probe_status||"-"}</td><td>${feat}${sens}</td></tr>`;
   }).join("");
   tbl.innerHTML=head+rows;
@@ -611,13 +724,14 @@ function render(){
   const run=RUNS[active];
   $("tabs").innerHTML=RUNS.map((r,i)=>`<button class="tab ${i===active?'active':''}" onclick="active=${i};render()">${r.label}</button>`).join("");
   const cfg=run.rf.config||{};
-  $("meta").textContent=`路徑：${run.path}｜pool_mode=${cfg.pool_mode||"legacy"} (workers=${cfg.pool_workers||64})｜request_timeout=${cfg.request_timeout_s||"?"}s｜recovery_policy=${cfg.recovery_policy||"-"}`;
+  $("meta").textContent=`路徑：${run.path}｜pool_mode=${cfg.pool_mode||"legacy"} (workers=${cfg.pool_workers||64})｜request_timeout=${cfg.request_timeout_s||"?"}s｜recovery_policy=${cfg.recovery_policy||"-"}｜overload_floor=${cfg.overload_floor??"-"}`;
   $("verdicts").innerHTML=[...run.http_verdicts,...run.rf_verdicts].map(v=>`<div class="card"><div class="label">診斷摘要</div><div class="val" style="font-size:13px;font-weight:600">${v}</div></div>`).join("");
   drawPhaseBars(run);
   drawLatencyBars(run);
   drawRouteTimeline("tlLocal",run.http.timeline.local||[],run.http.phases,run.http.has_trace);
   drawRouteTimeline("tlCloud",run.http.timeline.cloud||[],run.http.phases,run.http.has_trace);
   drawRFTimeline(run);
+  renderOodTable(run);
   renderTable(run);
 }
 window.addEventListener("resize",render);

@@ -340,6 +340,8 @@ def main():
                         help="QoS 嚴重 RTT 門檻（ms）")
     parser.add_argument("--overload-floor", action="store_true",
                         help="mapek-ml 過載觸發時不允許 RF 降回低於規則觸發等級")
+    parser.add_argument("--ml-guardrails", action="store_true",
+                        help="方案 A 保護模式：同時啟用 --overload-floor 與 --recovery-policy rule")
     parser.add_argument("--no-window", action="store_true",
                         help="mapek 消融：停用多筆視窗投票")
     parser.add_argument("--no-hysteresis", action="store_true",
@@ -383,6 +385,11 @@ def main():
         parser.error("--switch-penalty-ms 必須為非負有限數")
     if (args.no_window or args.no_hysteresis or args.no_dwell) and base_modes != ("mapek",):
         parser.error("--no-window、--no-hysteresis、--no-dwell 僅支援單跑 mapek")
+    if args.ml_guardrails:
+        if "mapek-ml" not in base_modes:
+            parser.error("--ml-guardrails 僅適用於含 mapek-ml 的實驗")
+        args.overload_floor = True
+        args.recovery_policy = "rule"
     if args.overload_floor and "mapek-ml" not in base_modes:
         parser.error("--overload-floor 僅適用於含 mapek-ml 的實驗")
     if args.pool_workers <= 0:
