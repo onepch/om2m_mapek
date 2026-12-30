@@ -6,7 +6,7 @@ ml=false
 for arg in "$@"; do
     case "$arg" in
         --help|-h|--check) ml=false; break ;;
-        pair|mapek-ml) ml=true ;;
+        pair|trio|mapek-ml) ml=true ;;
     esac
 done
 if [[ $ml == true && ! -s models/random_forest_model.joblib ]]; then

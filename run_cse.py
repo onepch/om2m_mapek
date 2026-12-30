@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import http.client
 import json
+import math
 import os
 from pathlib import Path
 import signal
@@ -20,6 +21,32 @@ MODEL = ROOT / "models/random_forest_model.joblib"
 SHA256 = "9c03b1f3a3db0eba0f0bb9c0ffcab0183574872dae4acd1027e24c338b27e521"
 PORTS = {"in": 8080, "mn": 8282}
 PAIR = ("mapek-qos", "mapek-ml")
+TRIO = ("baseline", "mapek-qos", "mapek-ml")
+
+
+def ordered_modes(mode_arg, seed, order="rotate"):
+    """依模式與隨機種子決定執行順序；trio 預設依 seed 輪替三組順序。"""
+    if mode_arg == "trio":
+        if order == "fixed":
+            return TRIO
+        shift = (seed - 1) % len(TRIO)
+        return TRIO[shift:] + TRIO[:shift]
+    if mode_arg == "pair":
+        return PAIR
+    return (mode_arg,)
+
+
+def _default_cores():
+    if hasattr(os, "sched_getaffinity"):
+        return len(os.sched_getaffinity(0))
+    return os.cpu_count() or 1
+
+
+def _default_ram_mb():
+    if hasattr(os, "sysconf"):
+        with suppress(ValueError, OSError):
+            return os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // (1024**2)
+    return 8192
 
 
 def log(message):
@@ -192,9 +219,10 @@ def confirm_ready(role, process):
         raise RuntimeError(f"{role.upper()}-CSE 無法回應或已重啟，取消本次實驗。")
 
 
-def run_mode(args, mode, out, dirs):
+def run_mode(args, mode, out, dirs, seed=None, log_prefix=None):
+    seed = (1 if args.seed is None else args.seed) if seed is None else seed
     check_ports()
-    logs = out / "logs" / mode
+    logs = (out / "logs" / log_prefix / mode) if log_prefix else (out / "logs" / mode)
     logs.mkdir(parents=True)
     # Context managers enter left to right. MN cannot launch until IN yields.
     with (cse("in", dirs["in"], logs, args.startup_timeout) as parent,
@@ -206,25 +234,27 @@ def run_mode(args, mode, out, dirs):
         confirm_ready("mn", local)
         cmd = [
             sys.executable, "run_experiment.py", "--backend", "om2m",
-            "--mode", mode, "--seed", str(args.seed), "--out", str(out),
+            "--mode", mode, "--seed", str(seed), "--out", str(out),
             "--mn-pid", str(local[1]), "--mn-ram-mb", str(args.ram_mb),
-            "--probe", "--request-timeout", "5", "--probe-timeout", "0.3",
+            "--probe",
+            "--request-timeout", str(args.request_timeout),
+            "--probe-timeout", str(args.probe_timeout),
             "--pool-mode", args.pool_mode,
             "--pool-workers", str(args.pool_workers),
             "--progress",
         ]
         if mode in PAIR:
-            cmd += ["--qos-cpu-cores", str(args.cores)]
+            cmd += ["--qos-cpu-cores", str(args.cores),
+                    "--recovery-policy", args.recovery_policy]
         if mode == "mapek-ml":
             cmd += ["--rf-model", str(MODEL), "--trust-model",
-                    "--rf-symptom", "1", "--rf-score", "0.005266",
-                    "--recovery-policy", args.recovery_policy]
-        log(f"開始 {mode}，seed={args.seed}")
+                    "--rf-symptom", "1", "--rf-score", "0.005266"]
+        log(f"開始 {mode}，seed={seed}")
         with managed(cmd, cwd=ROOT) as experiment:
             code = experiment.wait()
             if code:
                 raise subprocess.CalledProcessError(code, cmd)
-    settings = out / f"om2m_seed{args.seed}" / mode / "run_config.json"
+    settings = out / f"om2m_seed{seed}" / mode / "run_config.json"
     config = json.loads(settings.read_text())
     config["cse_warmup_s"] = args.warmup
     config["cse_startup_timeout_s"] = args.startup_timeout
@@ -243,18 +273,27 @@ def postprocess(folder, modes, trust_model=False):
     subprocess.run(diag_cmd, cwd=ROOT, check=True)
 
 
+def postprocess_batch(out_dir):
+    subprocess.run([sys.executable, "report.py", "--batch", str(out_dir)], cwd=ROOT, check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", nargs="?", choices=["pair", "baseline", "naive", "mapek", *PAIR])
+    parser.add_argument("mode", nargs="?", choices=["trio", "pair", "baseline", "naive", "mapek", *PAIR])
     parser.add_argument("--check", action="store_true", help="只檢查路徑、設定與連接埠，不啟動 CSE")
     parser.add_argument("--om2m-dir", type=Path, default=Path(os.getenv("OM2M_DIR") or OM2M_DIR),
                         help="包含 in-cse 和 mn-cse 的目錄")
-    parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--seed", type=int, default=None, help="單次實驗隨機種子（預設 1）")
+    parser.add_argument("--seeds", type=int, nargs="+", default=None,
+                        help="連續執行多個隨機種子（建議 3–5 個，如 --seeds 1 2 3）")
+    parser.add_argument("--order", choices=["rotate", "fixed"], default="rotate",
+                        help="trio 模式各 seed 執行順序：依 seed 輪替或固定順序")
     parser.add_argument("--startup-timeout", type=int, default=180, help="每個 CSE 最長等待秒數")
     parser.add_argument("--warmup", type=int, default=0, help="兩邊就緒後額外等待秒數")
-    parser.add_argument("--cores", type=int, default=len(os.sched_getaffinity(0)))
-    ram = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // (1024**2)
-    parser.add_argument("--ram-mb", type=int, default=ram)
+    parser.add_argument("--request-timeout", type=float, default=5.0, help="端到端請求逾時秒數")
+    parser.add_argument("--probe-timeout", type=float, default=0.3, help="健康探測逾時秒數")
+    parser.add_argument("--cores", type=int, default=_default_cores())
+    parser.add_argument("--ram-mb", type=int, default=_default_ram_mb())
     parser.add_argument("--trust-model", action="store_true", help="確認信任模型來源")
     parser.add_argument("--recovery-policy", choices=["original", "rule"], default="original")
     parser.add_argument("--pool-mode", choices=["shared", "split"], default="shared",
@@ -264,9 +303,18 @@ def main():
     args = parser.parse_args()
     if not args.mode and not args.check:
         parser.error("請指定實驗模式，或使用 --check 檢查設定")
-    modes = PAIR if args.mode == "pair" else (args.mode,)
+    if args.seed is not None and args.seeds is not None:
+        parser.error("--seed 與 --seeds 請擇一使用")
+    seeds = list(args.seeds) if args.seeds is not None else [1 if args.seed is None else args.seed]
+    if len(set(seeds)) != len(seeds):
+        parser.error("--seeds 不可包含重複的種子")
+    base_modes = TRIO if args.mode == "trio" else (PAIR if args.mode == "pair" else (args.mode,))
     if args.cores <= 0 or args.ram_mb <= 0 or args.warmup < 0:
         parser.error("核心數、記憶體須為正數，暖機秒數不可為負")
+    if not math.isfinite(args.request_timeout) or args.request_timeout <= 0:
+        parser.error("--request-timeout 必須為有限正數")
+    if not math.isfinite(args.probe_timeout) or args.probe_timeout <= 0:
+        parser.error("--probe-timeout 必須為有限正數")
     if args.pool_workers <= 0:
         parser.error("--pool-workers 必須是正整數")
     if args.pool_mode == "split" and args.pool_workers < 2:
@@ -280,27 +328,68 @@ def main():
         return
     if not (ROOT / "run_experiment.py").is_file():
         parser.error("請將 run_cse.py 放在 run_experiment.py 旁邊")
-    if "mapek-ml" in modes:
+    if "mapek-ml" in base_modes:
         if not args.trust_model:
             parser.error("確認模型來源可信後，請加上 --trust-model")
         if not model_matches():
             parser.error("找不到指定版本的 RF 模型，請參考 models/README.md")
-    elif args.recovery_policy != "original":
-        parser.error("--recovery-policy rule 僅適用於含 ML 的實驗")
+    elif args.recovery_policy != "original" and not any(m in PAIR for m in base_modes):
+        parser.error("--recovery-policy rule 僅適用於含 mapek-qos 或 mapek-ml 的實驗")
     dirs = check_installation(args.om2m_dir.expanduser().resolve())
     check_ports()
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    out = ROOT / "results" / "auto" / f"{stamp}-seed{args.seed}"
+    batch = len(seeds) > 1
+    out = ROOT / "results" / "auto" / (f"{stamp}-batch" if batch else f"{stamp}-seed{seeds[0]}")
     try:
         out.mkdir(parents=True)
     except FileExistsError as exc:
         raise RuntimeError(f"結果目錄已存在，為避免覆蓋，請稍後重試。{out}") from exc
     log(f"結果目錄 {out}")
-    for mode in modes:
-        run_mode(args, mode, out, dirs)
-    folder = out / f"om2m_seed{args.seed}"
-    postprocess(folder, modes, trust_model=args.trust_model)
-    log(f"完成，實驗結果保存在 {folder}")
+
+    shared_meta = {
+        "mode_arg": args.mode,
+        "order_policy": args.order,
+        "cores": args.cores,
+        "ram_mb": args.ram_mb,
+        "request_timeout_s": args.request_timeout,
+        "probe_timeout_s": args.probe_timeout,
+        "pool_mode": args.pool_mode,
+        "pool_workers": args.pool_workers,
+        "recovery_policy": args.recovery_policy,
+        "cse_warmup_s": args.warmup,
+        "cse_startup_timeout_s": args.startup_timeout,
+        "model_sha256": SHA256 if "mapek-ml" in base_modes else None,
+    }
+    for seed in seeds:
+        modes = ordered_modes(args.mode, seed, args.order)
+        log(f"seed={seed} 執行順序：{list(modes)}")
+        started_at = datetime.now().isoformat(timespec="seconds")
+        log_prefix = f"seed{seed}" if batch else None
+        for mode in modes:
+            run_mode(args, mode, out, dirs, seed=seed, log_prefix=log_prefix)
+        folder = out / f"om2m_seed{seed}"
+        seed_meta = dict(
+            shared_meta,
+            seed=seed,
+            execution_order=list(modes),
+            started_at=started_at,
+            finished_at=datetime.now().isoformat(timespec="seconds"),
+        )
+        (folder / "experiment_meta.json").write_text(
+            json.dumps(seed_meta, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        postprocess(folder, modes, trust_model=args.trust_model)
+        log(f"完成 seed={seed}，實驗結果保存在 {folder}")
+
+    if batch:
+        batch_meta = dict(shared_meta, seeds=seeds, finished_at=datetime.now().isoformat(timespec="seconds"))
+        (out / "batch_meta.json").write_text(
+            json.dumps(batch_meta, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        postprocess_batch(out)
+        log(f"全部 seeds 完成，彙整結果保存在 {out}")
 
 
 def interrupt(signum, frame):

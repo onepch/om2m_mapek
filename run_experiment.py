@@ -261,10 +261,12 @@ async def run(args, probes=None, shadow=None,advisor=None,rf_decisions=None,):
                     and 0 <= now - start - probes[-1][1]
                     <= 2 * C.SAMPLE_INTERVAL
                 )
+                t_dec_start = perf_counter()
                 result = await controller.decide(
                     sample, rho_total, rho_high, queued, probe_ok,
                     advisor=advisor, cloud_probe=clients["cloud"].probe,
                 )
+                decision_ms = round((perf_counter() - t_dec_start) * 1000, 3)
                 decision_time = loop.time() - start
                 level = controller.level
                 rf_decisions.append([
@@ -286,6 +288,7 @@ async def run(args, probes=None, shadow=None,advisor=None,rf_decisions=None,):
                     result["cloud_probe_status"],
                     result["cloud_probe_ms"],
                     result["mn_probe_ok"],
+                    decision_ms,
                 ])
             else:
                 level = controller.update(
@@ -595,7 +598,8 @@ def main():
              "performance_score", "status", "reason", "rf_prediction",
              "inference_ms", "level", "rule_class", "trigger_reason",
              "decision_source", "window_samples", "planned_level",
-             "cloud_probe_status", "cloud_probe_ms", "mn_probe_ok"],
+             "cloud_probe_status", "cloud_probe_ms", "mn_probe_ok",
+             "decision_ms"],
             rf_decisions,
         )
     print(f"完成：{len(requests)} 筆請求 → {folder}")
