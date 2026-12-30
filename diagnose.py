@@ -5,7 +5,7 @@ import csv
 import json
 from pathlib import Path
 
-from feature_adapter import build_features, prepare_metrics
+from feature_adapter import RF_FEATURES, build_features, prepare_metrics
 from report import MODES
 
 
@@ -155,6 +155,9 @@ def inspect_rf_decisions(run_dir, model=None):
     ram_mb = config.get("mn_ram_mb")
     records = []
     polls = []
+    sens_keys = ("sym0", "sym1", "sym2", "rel_ts", "score0", "score05", "score1")
+    flip_counts = {k: 0 for k in sens_keys}
+    sens_total = 0
     for row in decisions:
         polls.append({
             "t": float(row["t"]),
@@ -179,11 +182,23 @@ def inspect_rf_decisions(run_dir, model=None):
             )
         sensitivity = None
         if features is not None and model is not None:
+            base_pred = (
+                int(row["rf_prediction"])
+                if row.get("rf_prediction") not in (None, "")
+                else model.predict(features)["prediction"]
+            )
             sensitivity = {
                 f"sym{sym}": model.predict(dict(features, symptom_encoded=sym))["prediction"]
                 for sym in (0, 1, 2)
             }
             sensitivity["rel_ts"] = model.predict(dict(features, timestamp=float(row["t"])))["prediction"]
+            sensitivity["score0"] = model.predict(dict(features, performance_score=0.0))["prediction"]
+            sensitivity["score05"] = model.predict(dict(features, performance_score=0.5))["prediction"]
+            sensitivity["score1"] = model.predict(dict(features, performance_score=1.0))["prediction"]
+            sens_total += 1
+            for k in sens_keys:
+                if sensitivity[k] != base_pred:
+                    flip_counts[k] += 1
         records.append({
             "t": row["t"],
             "previous_level": row["previous_level"],
@@ -200,6 +215,28 @@ def inspect_rf_decisions(run_dir, model=None):
             "sensitivity": sensitivity,
         })
 
+    flip_summary = {}
+    if sens_total > 0:
+        flip_summary = {
+            k: {
+                "flips": flip_counts[k],
+                "total": sens_total,
+                "pct": round(100.0 * flip_counts[k] / sens_total, 1),
+            }
+            for k in sens_keys
+        }
+
+    feature_importances = []
+    inner_model = getattr(model, "model", None)
+    if inner_model is not None and hasattr(inner_model, "feature_importances_"):
+        feature_importances = sorted(
+            [
+                {"feature": name, "importance": float(imp)}
+                for name, imp in zip(RF_FEATURES, inner_model.feature_importances_)
+            ],
+            key=lambda item: -item["importance"],
+        )
+
     return {
         "config": config,
         "total_polls": len(decisions),
@@ -210,6 +247,8 @@ def inspect_rf_decisions(run_dir, model=None):
         )),
         "polls": polls,
         "records": records,
+        "flip_summary": flip_summary,
+        "feature_importances": feature_importances,
     }
 
 
@@ -251,10 +290,22 @@ def _rf_verdicts(rf_report):
     srcs = rf_report["source_counts"]
     if not rf_ok and not rf_skip:
         return [f"規則控制模式（未啟用 RF），決策來源：{srcs}"]
-    return [
+    verdicts = [
         f"RF 有效推論 {rf_ok} 次、跳過 {rf_skip} 次，預測分布：{preds}",
         f"決策來源分布：{srcs}",
     ]
+    flips = rf_report.get("flip_summary") or {}
+    if flips:
+        parts = ", ".join(
+            f"{k}={v['flips']}/{v['total']} ({v['pct']:.1f}%)"
+            for k, v in flips.items()
+        )
+        verdicts.append(f"敏感度翻轉率：{parts}")
+    imps = rf_report.get("feature_importances") or []
+    if imps:
+        top3 = ", ".join(f"{item['feature']}={item['importance']:.3f}" for item in imps[:3])
+        verdicts.append(f"RF 前三大特徵重要度：{top3}")
+    return verdicts
 
 
 def _print_http_report(summary):
@@ -304,6 +355,14 @@ def _print_rf_report(report):
                 print("    sensitivity:", parts)
     for line in _rf_verdicts(report):
         print("  [Verdict]", line)
+    if report.get("flip_summary"):
+        print("  flip_summary:", report["flip_summary"])
+    if report.get("feature_importances"):
+        imp_str = ", ".join(
+            f"{item['feature']}={item['importance']:.4f}"
+            for item in report["feature_importances"]
+        )
+        print("  feature_importances:", imp_str)
 
 
 HTML_PAGE = r"""<!doctype html>

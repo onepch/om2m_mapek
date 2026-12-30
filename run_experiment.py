@@ -149,19 +149,31 @@ async def run(args, probes=None, shadow=None, advisor=None, rf_decisions=None, e
             args.rf_cpu_cores, args.mn_ram_mb,
             args.qos_normal_rtt_ms, args.qos_critical_rtt_ms,
             recovery_policy=args.recovery_policy,
+            rule_cores=getattr(args, "rule_cpu_cores", None),
+            rule_memory=getattr(args, "rule_ram_mb", None),
         )
         if rf_decisions is None:
             rf_decisions = []
     else:
-        controller = Controller(args.mode)
+        controller = Controller(
+            args.mode,
+            use_window=not getattr(args, "no_window", False),
+            use_hysteresis=not getattr(args, "no_hysteresis", False),
+            use_dwell=not getattr(args, "no_dwell", False),
+        )
     requests, samples = [], []
     arrivals = {"low": 0, "high": 0}
     start = loop.time()
+    switch_penalty_s = getattr(args, "switch_penalty_ms", 0.0) / 1000.0
+    switch_penalty_until = -1.0
 
     qos_monitor = QoSMonitor(window_seconds=5.0)
     qos_monitor.started_at = start
 
     async def serve(route, priority, trace):
+        if switch_penalty_s > 0 and loop.time() < switch_penalty_until:
+            trace["stage"] = "switch_penalty"
+            await asyncio.sleep(switch_penalty_s)
         if route == "cloud":
             trace["stage"] = "cloud_delay"
             await asyncio.sleep(C.CLOUD_NET_DELAY)
@@ -295,6 +307,9 @@ async def run(args, probes=None, shadow=None, advisor=None, rf_decisions=None, e
                     now - start, rho_total, rho_high, queued
                 )
 
+            if switch_penalty_s > 0 and level != previous_level:
+                switch_penalty_until = now + 1.0
+
             if shadow is not None:
                 sample["level"] = level
                 shadow.submit(sample)
@@ -419,8 +434,20 @@ def main():
     parser.add_argument("--rf-model")
     parser.add_argument("--rf-cpu-cores", "--qos-cpu-cores",
                         dest="rf_cpu_cores", type=int)
-    parser.add_argument("--qos-normal-rtt-ms", type=float, default=2000)
-    parser.add_argument("--qos-critical-rtt-ms", type=float, default=4000)
+    parser.add_argument("--rule-cpu-cores", type=int, default=None,
+                        help="Optional CPU core quota used only by QoS rules (keeps RF features unchanged)")
+    parser.add_argument("--rule-ram-mb", type=float, default=None,
+                        help="Optional RAM MiB quota used only by QoS rules (keeps RF features unchanged)")
+    parser.add_argument("--qos-normal-rtt-ms", type=float, default=C.QOS_NORMAL_RTT_MS)
+    parser.add_argument("--qos-critical-rtt-ms", type=float, default=C.QOS_CRITICAL_RTT_MS)
+    parser.add_argument("--no-window", action="store_true",
+                        help="Ablation for mapek: disable multi-poll voting window")
+    parser.add_argument("--no-hysteresis", action="store_true",
+                        help="Ablation for mapek: disable hysteresis band")
+    parser.add_argument("--no-dwell", action="store_true",
+                        help="Ablation for mapek: disable minimum dwell before downgrade")
+    parser.add_argument("--switch-penalty-ms", type=float, default=0.0,
+                        help="Optional stabilization delay (ms) added for 1s after a level switch")
     parser.add_argument(
         "--recovery-policy", choices=("original", "rule"), default="original",
         help="Keep Stage 8 decisions or require rule-approved recovery",
@@ -435,6 +462,14 @@ def main():
     if (args.recovery_policy == "rule"
             and args.mode not in ("mapek-qos", "mapek-ml")):
         parser.error("--recovery-policy rule requires mapek-qos or mapek-ml")
+    if not math.isfinite(args.switch_penalty_ms) or args.switch_penalty_ms < 0:
+        parser.error("--switch-penalty-ms must be finite and non-negative")
+    if args.rule_cpu_cores is not None and args.rule_cpu_cores <= 0:
+        parser.error("--rule-cpu-cores must be positive")
+    if args.rule_ram_mb is not None and (not math.isfinite(args.rule_ram_mb) or args.rule_ram_mb <= 0):
+        parser.error("--rule-ram-mb must be finite and positive")
+    if (args.no_window or args.no_hysteresis or args.no_dwell) and args.mode != "mapek":
+        parser.error("--no-window, --no-hysteresis, and --no-dwell require --mode mapek")
     if args.mode in ("mapek-qos", "mapek-ml"):
         if args.backend != "om2m" or not args.probe:
             parser.error("QoS control requires OM2M and --probe")
@@ -566,6 +601,12 @@ def main():
         "cloud_pool_workers": cloud_pool_workers if args.backend == "om2m" else None,
         "qos_normal_rtt_ms": args.qos_normal_rtt_ms,
         "qos_critical_rtt_ms": args.qos_critical_rtt_ms,
+        "rule_cpu_cores": args.rule_cpu_cores,
+        "rule_ram_mb": args.rule_ram_mb,
+        "switch_penalty_ms": args.switch_penalty_ms,
+        "use_window": not args.no_window,
+        "use_hysteresis": not args.no_hysteresis,
+        "use_dwell": not args.no_dwell,
         "sample_interval_s": C.SAMPLE_INTERVAL,
         "rf_cpu_cores": args.rf_cpu_cores,
         "mn_ram_mb": args.mn_ram_mb,
@@ -599,6 +640,14 @@ def main():
                 for row in shadow.rows
             ],
         )
+    if not math.isfinite(args.switch_penalty_ms) or args.switch_penalty_ms < 0:
+        parser.error("--switch-penalty-ms must be finite and non-negative")
+    if args.rule_cpu_cores is not None and args.rule_cpu_cores <= 0:
+        parser.error("--rule-cpu-cores must be positive")
+    if args.rule_ram_mb is not None and (not math.isfinite(args.rule_ram_mb) or args.rule_ram_mb <= 0):
+        parser.error("--rule-ram-mb must be finite and positive")
+    if (args.no_window or args.no_hysteresis or args.no_dwell) and args.mode != "mapek":
+        parser.error("--no-window, --no-hysteresis, and --no-dwell require --mode mapek")
     if args.mode in ("mapek-qos", "mapek-ml"):
         filename = (
             "rf_decisions.csv" if advisor is not None

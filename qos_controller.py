@@ -4,7 +4,7 @@ from collections import deque
 
 import config as C
 from controller import Controller
-from feature_adapter import prepare_metrics
+from feature_adapter import normalize_cpu, normalize_ram, prepare_metrics
 
 
 class QoSController(Controller):
@@ -15,13 +15,19 @@ class QoSController(Controller):
     """
 
     def __init__(self, cores, memory, normal_rtt_ms, critical_rtt_ms,
-                 recovery_policy="original"):
+                 recovery_policy="original", rule_cores=None, rule_memory=None):
         if recovery_policy not in ("original", "rule"):
             raise ValueError("Invalid recovery policy")
+        if rule_cores is not None and rule_cores <= 0:
+            raise ValueError("Rule CPU capacity must be positive")
+        if rule_memory is not None and rule_memory <= 0:
+            raise ValueError("Rule memory capacity must be positive")
         self.recovery_policy = recovery_policy
         super().__init__("mapek")
         self.cores = cores
         self.memory = memory
+        self.rule_cores = cores if rule_cores is None else rule_cores
+        self.rule_memory = memory if rule_memory is None else rule_memory
         self.normal_rtt_ms = normal_rtt_ms
         self.critical_rtt_ms = critical_rtt_ms
         self.qos_window = deque(maxlen=5)
@@ -43,15 +49,22 @@ class QoSController(Controller):
             return None, "invalid_metrics"
 
         rtt = metrics["rtt_ms"]
-        cpu = metrics["cpu_pct"]
-        ram = metrics["ram_pct"]
+        cpu = (
+            normalize_cpu(sample["mn_real_cpu_pct"], self.rule_cores)
+            if self.rule_cores != self.cores else metrics["cpu_pct"]
+        )
+        ram = (
+            normalize_ram(sample["mn_real_ram_mb"], self.rule_memory)
+            if self.rule_memory != self.memory else metrics["ram_pct"]
+        )
         rate = metrics["success_rate_pct"]
 
         # Known critical conditions take precedence over missing RTT.
         if ((rtt is not None and rtt > self.critical_rtt_ms)
                 or (cpu is not None and cpu > 80)
                 or (ram is not None and ram > 80)
-                or (rate is not None and rate < 90)):
+                or (rate is not None and rate < 90)
+                or rho_high >= C.UP_THRESHOLD):
             return 2, "qos"
 
         if any(v is None for v in (rtt, cpu, ram, rate)):
@@ -67,6 +80,10 @@ class QoSController(Controller):
                     (rho_total >= C.DOWN_THRESHOLD
                      or queued > C.QUEUE_CALM)):
                 return 1, "demand_guard"
+            if (self.level == 0 and
+                    (rho_total >= C.UP_THRESHOLD
+                     or queued > C.QUEUE_ALERT)):
+                return 1, "qos"
             return 0, "qos"
 
         return 1, "qos"

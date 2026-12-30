@@ -17,6 +17,8 @@ DOWN_THRESHOLD = 0.55    # 低於此值才可降級（遲滯帶 0.55~0.75）
 MIN_DWELL = 5.0          # 切換後至少停留幾秒才可降級
 QUEUE_ALERT = 8          # 本地排隊超過此數也視為超標（約多等 80ms）
 QUEUE_CALM = 2           # 降級時本地排隊必須不超過此數
+QOS_NORMAL_RTT_MS = 500.0    # 高於 calm/spike 平均 RTT (~208ms) 且低於佇列飽和 (2000ms)
+QOS_CRITICAL_RTT_MS = 1500.0 # 低於請求逾時 (5000ms) 與滿佇列延遲 (~2000ms)
 
 # ---- 負載曲線：(階段名稱, 秒數, 低優先 req/s, 高優先 req/s) ----
 PHASES = [

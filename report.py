@@ -23,6 +23,10 @@ CONSISTENCY_KEYS = (
     "probe_timeout_s",
     "sample_interval_s",
     "recovery_policy",
+    "qos_normal_rtt_ms",
+    "qos_critical_rtt_ms",
+    "rule_cpu_cores",
+    "rule_ram_mb",
     "rf_cpu_cores",
     "mn_ram_mb",
     "model_sha256",
@@ -132,7 +136,10 @@ def verify_mode_consistency(mode_dirs, data=None):
             continue
         for key in CONSISTENCY_KEYS:
             val = cfg.get(key)
-            if val is None and key in ("recovery_policy", "rf_cpu_cores", "model_sha256") and mode not in ("mapek-qos", "mapek-ml"):
+            if val is None and key in (
+                "recovery_policy", "qos_normal_rtt_ms", "qos_critical_rtt_ms",
+                "rule_cpu_cores", "rule_ram_mb", "rf_cpu_cores", "model_sha256",
+            ) and mode not in ("mapek-qos", "mapek-ml"):
                 continue
             if key == "model_sha256" and mode != "mapek-ml":
                 continue
@@ -705,10 +712,11 @@ def print_table(
                 f"{avg_text:>10}{tail_text:>10}"
             )
         cost = measure_control_cost(mode, requests, samples, decisions)
+        cloud_cnt = sum(1 for r in requests if r.get("route") == "cloud")
         print(
             f"  本地模擬CPU {mean([float(s['local_cpu_pct']) for s in samples]):.1f}%"
             f"｜雲端模擬CPU {mean([float(s['cloud_cpu_pct']) for s in samples]):.1f}%"
-            f"｜卸載比例 {cost['offload_pct']:.1f}%｜切換 {cost['switches']} 次"
+            f"｜卸載比例 {cost['offload_pct']:.1f}% ({cloud_cnt}/{len(requests)} 筆上雲)｜切換 {cost['switches']} 次"
         )
         if cost["decision_count"]:
             est_tag = " (由decision_time估算)" if cost["decision_estimated"] else ""
@@ -909,7 +917,10 @@ def check_batch_consistency(seed_results):
                 if key == "seed":
                     continue
                 val = cfg.get(key)
-                if val is None and key in ("recovery_policy", "rf_cpu_cores", "model_sha256") and mode == "baseline":
+                if val is None and key in (
+                    "recovery_policy", "qos_normal_rtt_ms", "qos_critical_rtt_ms",
+                    "rule_cpu_cores", "rule_ram_mb", "rf_cpu_cores", "model_sha256",
+                ) and mode not in ("mapek-qos", "mapek-ml"):
                     continue
                 if key == "model_sha256" and mode != "mapek-ml":
                     continue

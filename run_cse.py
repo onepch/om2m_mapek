@@ -14,6 +14,8 @@ from datetime import datetime
 import time
 from contextlib import contextmanager, suppress
 
+import config as C
+
 ROOT = Path(__file__).resolve().parent
 RELEASE = "eclipse-om2m-v1-4-1"
 OM2M_DIR = ROOT.parent / RELEASE / RELEASE
@@ -244,8 +246,16 @@ def run_mode(args, mode, out, dirs, seed=None, log_prefix=None):
             "--progress",
         ]
         if mode in PAIR:
-            cmd += ["--qos-cpu-cores", str(args.cores),
-                    "--recovery-policy", args.recovery_policy]
+            cmd += [
+                "--qos-cpu-cores", str(args.cores),
+                "--recovery-policy", args.recovery_policy,
+                "--qos-normal-rtt-ms", str(args.qos_normal_rtt_ms),
+                "--qos-critical-rtt-ms", str(args.qos_critical_rtt_ms),
+            ]
+            if args.rule_cpu_cores is not None:
+                cmd += ["--rule-cpu-cores", str(args.rule_cpu_cores)]
+            if args.rule_ram_mb is not None:
+                cmd += ["--rule-ram-mb", str(args.rule_ram_mb)]
         if mode == "mapek-ml":
             cmd += ["--rf-model", str(MODEL), "--trust-model",
                     "--rf-symptom", "1", "--rf-score", "0.005266"]
@@ -294,6 +304,14 @@ def main():
     parser.add_argument("--probe-timeout", type=float, default=0.3, help="健康探測逾時秒數")
     parser.add_argument("--cores", type=int, default=_default_cores())
     parser.add_argument("--ram-mb", type=int, default=_default_ram_mb())
+    parser.add_argument("--rule-cpu-cores", type=int, default=None,
+                        help="僅供 QoS 規則使用的 CPU 配額（不影響 RF 特徵尺度）")
+    parser.add_argument("--rule-ram-mb", type=float, default=None,
+                        help="僅供 QoS 規則使用的記憶體配額 MiB（不影響 RF 特徵尺度）")
+    parser.add_argument("--qos-normal-rtt-ms", type=float, default=C.QOS_NORMAL_RTT_MS,
+                        help="QoS 正常 RTT 上限（ms）")
+    parser.add_argument("--qos-critical-rtt-ms", type=float, default=C.QOS_CRITICAL_RTT_MS,
+                        help="QoS 嚴重 RTT 門檻（ms）")
     parser.add_argument("--trust-model", action="store_true", help="確認信任模型來源")
     parser.add_argument("--recovery-policy", choices=["original", "rule"], default="original")
     parser.add_argument("--pool-mode", choices=["shared", "split"], default="shared",
@@ -315,6 +333,14 @@ def main():
         parser.error("--request-timeout 必須為有限正數")
     if not math.isfinite(args.probe_timeout) or args.probe_timeout <= 0:
         parser.error("--probe-timeout 必須為有限正數")
+    if (not math.isfinite(args.qos_normal_rtt_ms)
+            or not math.isfinite(args.qos_critical_rtt_ms)
+            or not 0 < args.qos_normal_rtt_ms < args.qos_critical_rtt_ms):
+        parser.error("QoS RTT 門檻須滿足 0 < normal < critical")
+    if args.rule_cpu_cores is not None and args.rule_cpu_cores <= 0:
+        parser.error("--rule-cpu-cores 必須為正整數")
+    if args.rule_ram_mb is not None and (not math.isfinite(args.rule_ram_mb) or args.rule_ram_mb <= 0):
+        parser.error("--rule-ram-mb 必須為有限正數")
     if args.pool_workers <= 0:
         parser.error("--pool-workers 必須是正整數")
     if args.pool_mode == "split" and args.pool_workers < 2:
@@ -356,6 +382,10 @@ def main():
         "pool_mode": args.pool_mode,
         "pool_workers": args.pool_workers,
         "recovery_policy": args.recovery_policy,
+        "qos_normal_rtt_ms": args.qos_normal_rtt_ms,
+        "qos_critical_rtt_ms": args.qos_critical_rtt_ms,
+        "rule_cpu_cores": args.rule_cpu_cores,
+        "rule_ram_mb": args.rule_ram_mb,
         "cse_warmup_s": args.warmup,
         "cse_startup_timeout_s": args.startup_timeout,
         "model_sha256": SHA256 if "mapek-ml" in base_modes else None,
