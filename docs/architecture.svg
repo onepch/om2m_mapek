@@ -1,0 +1,122 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 690" width="1120" height="690" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#334155"/>
+    </marker>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"/>
+    </marker>
+    <marker id="arrow-purple" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#7c3aed"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706"/>
+    </marker>
+  </defs>
+
+  <rect width="1120" height="690" fill="#f8fafc"/>
+  <text x="560" y="34" text-anchor="middle" font-size="20" font-weight="700" fill="#0f172a">oneM2M Adaptive Traffic Offloading Architecture (Single Docker Container)</text>
+  <text x="560" y="54" text-anchor="middle" font-size="12" fill="#475569">network_mode: none (127.0.0.1 loopback) | Separates CIN write RTT (data plane) from GET health probes (control plane)</text>
+
+  <!-- Container boundary -->
+  <rect x="24" y="70" width="1072" height="596" rx="14" fill="#ffffff" stroke="#64748b" stroke-width="2" stroke-dasharray="8 5"/>
+  <text x="42" y="94" font-size="13" font-weight="700" fill="#334155">Docker Container (Python 3.10 + Java 8, read-only ./models, writable ./results)</text>
+
+  <!-- Left: Workload & MAPE-K Controller -->
+  <rect x="44" y="114" width="275" height="230" rx="10" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.8"/>
+  <text x="181" y="138" text-anchor="middle" font-size="14" font-weight="700" fill="#1e3a8a">Python Workload &amp; Control Plane</text>
+  <rect x="60" y="152" width="243" height="52" rx="7" fill="#ffffff" stroke="#93c5fd"/>
+  <text x="181" y="172" text-anchor="middle" font-size="12" font-weight="600" fill="#0f172a">workload.py (Poisson arrivals)</text>
+  <text x="181" y="191" text-anchor="middle" font-size="11" fill="#475569">low / high priority requests (8,863 / seed=1)</text>
+
+  <rect x="60" y="216" width="243" height="64" rx="7" fill="#ffffff" stroke="#93c5fd"/>
+  <text x="181" y="236" text-anchor="middle" font-size="12" font-weight="600" fill="#0f172a">QoSController (MAPE-K)</text>
+  <text x="181" y="253" text-anchor="middle" font-size="11" fill="#475569">L0 local | L1 offload low | L2 offload all</text>
+  <text x="181" y="269" text-anchor="middle" font-size="11" fill="#475569">5 consecutive polls (0.5 s interval)</text>
+
+  <rect x="60" y="290" width="243" height="42" rx="7" fill="#fefce8" stroke="#eab308"/>
+  <text x="181" y="308" text-anchor="middle" font-size="11" font-weight="600" fill="#854d0e">RFAdvisor (optional, mapek-ml)</text>
+  <text x="181" y="324" text-anchor="middle" font-size="10.5" fill="#713f12">models/random_forest_model.joblib (ro)</text>
+
+  <!-- Bottom Left: QoSMonitor & /proc -->
+  <rect x="44" y="368" width="275" height="145" rx="10" fill="#f1f5f9" stroke="#64748b" stroke-width="1.5"/>
+  <text x="181" y="392" text-anchor="middle" font-size="13" font-weight="700" fill="#1e293b">Monitoring (Monitor)</text>
+  <text x="60" y="416" font-size="11.5" fill="#0f172a">• QoSMonitor (5 s sliding window):</text>
+  <text x="72" y="434" font-size="11" fill="#475569">Tracks CIN write RTT, success rate, throughput</text>
+  <text x="60" y="458" font-size="11.5" fill="#0f172a">• /proc/&lt;mn_pid&gt; process metrics:</text>
+  <text x="72" y="476" font-size="11" fill="#475569">mn_real_cpu_pct, mn_real_ram_mb</text>
+  <text x="60" y="498" font-size="11" fill="#b45309">GET probe latency never substitutes CIN QoS</text>
+
+  <!-- Middle: Simulated Capacity & Cloud Delay + HTTP Pool -->
+  <rect x="358" y="114" width="330" height="400" rx="10" fill="#f8fafc" stroke="#475569" stroke-width="1.8"/>
+  <text x="523" y="138" text-anchor="middle" font-size="14" font-weight="700" fill="#0f172a">Simulated Capacity, Delay &amp; HTTP Pool</text>
+
+  <!-- Cloud path -->
+  <rect x="376" y="156" width="294" height="118" rx="8" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="1.5"/>
+  <text x="523" y="177" text-anchor="middle" font-size="12.5" font-weight="700" fill="#5b21b6">Cloud Offload Path (route = cloud)</text>
+  <text x="390" y="198" font-size="11.5" fill="#334155">1. Network delay: CLOUD_NET_DELAY = 80 ms</text>
+  <text x="390" y="218" font-size="11.5" fill="#334155">2. Cloud capacity: CLOUD_WORKERS = 32</text>
+  <text x="404" y="236" font-size="11" fill="#475569">SERVICE_TIME = 40 ms | QUEUE_LIMIT = 200</text>
+  <text x="390" y="256" font-size="11" fill="#6d28d9">→ Simulated cloud CPU (cloud_cpu_pct)</text>
+
+  <!-- Local path -->
+  <rect x="376" y="288" width="294" height="110" rx="8" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
+  <text x="523" y="309" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1d4ed8">Local Processing Path (route = local)</text>
+  <text x="390" y="330" font-size="11.5" fill="#334155">1. Local capacity: LOCAL_WORKERS = 4</text>
+  <text x="404" y="348" font-size="11" fill="#475569">SERVICE_TIME = 40 ms (100 req/s) | queue 200</text>
+  <text x="390" y="368" font-size="11" fill="#1d4ed8">→ Simulated local CPU (local_cpu_pct)</text>
+  <text x="390" y="386" font-size="10.5" fill="#475569">(Real HTTP writes run outside capacity slots)</text>
+
+  <!-- ThreadPool -->
+  <rect x="376" y="412" width="294" height="84" rx="8" fill="#ffffff" stroke="#0f172a" stroke-width="1.4"/>
+  <text x="523" y="434" text-anchor="middle" font-size="12" font-weight="700" fill="#0f172a">OM2MClient POST ThreadPool</text>
+  <text x="523" y="454" text-anchor="middle" font-size="11" fill="#334155">--pool-mode shared (64) or split (32 / 32)</text>
+  <text x="523" y="472" text-anchor="middle" font-size="11" fill="#475569">Logs queue_ms + http_ms + http_status</text>
+  <text x="523" y="488" text-anchor="middle" font-size="10.5" fill="#475569">request_timeout = 5.0 s</text>
+
+  <!-- Right: Two OM2M CSEs -->
+  <rect x="748" y="114" width="324" height="190" rx="10" fill="#f5f3ff" stroke="#7c3aed" stroke-width="2"/>
+  <text x="910" y="138" text-anchor="middle" font-size="14" font-weight="700" fill="#4c1d95">IN-CSE (Cloud Node | Java 8)</text>
+  <text x="910" y="158" text-anchor="middle" font-size="12" fill="#5b21b6">http://127.0.0.1:8080/~/in-cse/in-name</text>
+  <rect x="768" y="172" width="284" height="116" rx="7" fill="#ffffff" stroke="#c4b5fd"/>
+  <text x="780" y="192" font-size="11.5" font-weight="700" fill="#1e293b">OM2M Resource Tree (starts first, dbReset=true)</text>
+  <text x="784" y="212" font-size="11" font-family="monospace" fill="#334155">├─ &lt;CSR&gt; mn-cse (remote CSE reg.)</text>
+  <text x="784" y="230" font-size="11" font-family="monospace" fill="#334155">└─ &lt;AE&gt; LOADTEST</text>
+  <text x="784" y="248" font-size="11" font-family="monospace" fill="#334155">   ├─ &lt;CNT&gt; low (mni=1000) → &lt;CIN&gt;</text>
+  <text x="784" y="266" font-size="11" font-family="monospace" fill="#334155">   └─ &lt;CNT&gt; high (mni=1000) → &lt;CIN&gt;</text>
+  <text x="784" y="282" font-size="10" fill="#64748b">Snapshot: GET .../LOADTEST/{low,high}/la</text>
+
+  <rect x="748" y="324" width="324" height="190" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="2"/>
+  <text x="910" y="348" text-anchor="middle" font-size="14" font-weight="700" fill="#1e3a8a">MN-CSE (Local Gateway | Java 8)</text>
+  <text x="910" y="368" text-anchor="middle" font-size="12" fill="#1d4ed8">http://127.0.0.1:8282/~/mn-cse/mn-name</text>
+  <rect x="768" y="382" width="284" height="116" rx="7" fill="#ffffff" stroke="#93c5fd"/>
+  <text x="780" y="402" font-size="11.5" font-weight="700" fill="#1e293b">OM2M Resource Tree (remoteCse → 127.0.0.1:8080)</text>
+  <text x="784" y="422" font-size="11" font-family="monospace" fill="#334155">└─ &lt;AE&gt; LOADTEST</text>
+  <text x="784" y="440" font-size="11" font-family="monospace" fill="#334155">   ├─ &lt;CNT&gt; low (mni=1000) → &lt;CIN&gt;</text>
+  <text x="784" y="458" font-size="11" font-family="monospace" fill="#334155">   └─ &lt;CNT&gt; high (mni=1000) → &lt;CIN&gt;</text>
+  <text x="784" y="482" font-size="10" fill="#64748b">Saved to om2m_evidence.json (cni &amp; latest CIN)</text>
+
+  <!-- Bottom Probe & Output legend bar -->
+  <rect x="44" y="534" width="1028" height="116" rx="10" fill="#fffbeb" stroke="#d97706" stroke-width="1.6"/>
+  <text x="62" y="558" font-size="13" font-weight="700" fill="#92400e">Data Plane (CIN Write RTT) vs Control Plane (GET Health Probe) &amp; Outputs</text>
+  <text x="62" y="582" font-size="11.5" fill="#1e293b">1. Data Plane CIN Write RTT: POST /~/.../LOADTEST/{low|high} (ty=4, &lt;m2m:cin&gt;, timeout=5.0 s) → drives requests.csv rtt_ms, success rate, and QoSMonitor</text>
+  <text x="62" y="604" font-size="11.5" fill="#1e293b">2. Control Plane GET Probe: GET /~/{cse}/{name} (timeout=0.3 s) → MN polled every 0.5 s (probes.csv, L2 standby_recovery); IN probed on escalation</text>
+  <text x="62" y="628" font-size="11.5" fill="#475569">Outputs: requests.csv | samples.csv | probes.csv | rf_decisions.csv / control_decisions.csv | om2m_evidence.json | compare.png | dashboard.html | diagnostics.html</text>
+
+  <!-- Arrows -->
+  <line x1="319" y1="230" x2="374" y2="215" stroke="#7c3aed" stroke-width="2" marker-end="url(#arrow-purple)"/>
+  <line x1="319" y1="255" x2="374" y2="338" stroke="#2563eb" stroke-width="2" marker-end="url(#arrow-blue)"/>
+  <!-- CIN write POST arrows -->
+  <path d="M 670 436 L 712 436 L 712 232 L 744 232" fill="none" stroke="#7c3aed" stroke-width="2.2" marker-end="url(#arrow-purple)"/>
+  <text x="710" y="218" text-anchor="end" font-size="10.5" font-weight="700" fill="#5b21b6">POST CIN :8080</text>
+  <line x1="670" y1="458" x2="744" y2="458" stroke="#2563eb" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
+  <text x="708" y="450" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1d4ed8">POST CIN</text>
+
+  <!-- GET probe dashed arrows -->
+  <path d="M 319 525 L 728 525 L 728 492 L 744 492" fill="none" stroke="#d97706" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arrow-amber)"/>
+  <path d="M 728 492 L 728 286 L 744 286" fill="none" stroke="#d97706" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arrow-amber)"/>
+  <text x="530" y="520" text-anchor="middle" font-size="10.5" font-weight="700" fill="#b45309">GET Health Probes (0.3 s timeout, independent of POST pool)</text>
+
+  <!-- Monitor feedback arrow -->
+  <path d="M 523 496 L 523 506 L 340 506 L 340 430 L 323 430" fill="none" stroke="#334155" stroke-width="1.6" marker-end="url(#arrow)"/>
+</svg>

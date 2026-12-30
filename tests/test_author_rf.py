@@ -18,6 +18,7 @@ class AuthorRFTest(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             AuthorRF("missing.joblib", trust_model=True)
 
+    @unittest.skipUnless(MODEL_PATH.is_file(), "RF model not downloaded")
     def test_model_loading(self):
         model = AuthorRF(MODEL_PATH, trust_model=True)
 
@@ -30,6 +31,7 @@ class AuthorRFTest(unittest.TestCase):
             set(model.model.classes_), {0, 1, 2}
         )
 
+    @unittest.skipUnless(MODEL_PATH.is_file(), "RF model not downloaded")
     def test_prediction(self):
         model = AuthorRF(MODEL_PATH, trust_model=True)
         features = dict.fromkeys(RF_FEATURES, 1.0)
@@ -39,6 +41,7 @@ class AuthorRFTest(unittest.TestCase):
         self.assertIn(result["prediction"], {0, 1, 2})
         self.assertGreaterEqual(result["inference_ms"], 0)
 
+    @unittest.skipUnless(MODEL_PATH.is_file(), "RF model not downloaded")
     def test_incomplete_features(self):
         model = AuthorRF(MODEL_PATH, trust_model=True)
 
