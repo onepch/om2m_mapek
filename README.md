@@ -179,7 +179,7 @@ Key control and experiment flags (also supported in `bash docker/run.sh` and `ru
 - `--overload-floor`: in `mapek-ml`, prevents the RF model from returning a level lower than the rule-triggered overload level (by default RF may override freely as in Stage 8).
 - `--recovery-policy rule`: keeps rule-gated recovery in both `mapek-qos` and `mapek-ml`.
 - `--order rotate|fixed` and `--seeds ...`: rotates mode execution order per seed in `trio` and writes `batch_summary.csv` via `report.py --batch`.
-- `--switch-penalty-ms` / `--tag` (and `--no-window`, `--no-hysteresis`, `--no-dwell` for `mapek`): opt-in switching delay and ablation switches; automatically suffix output directories so runs never overwrite defaults.
+- `--switch-penalty-ms` / `--tag` (and `--no-window`, `--no-hysteresis`, `--no-dwell` for `mapek`, `--overload-floor` for `mapek-ml`): opt-in switching delay, overload floor, and ablation switches automatically append suffixes (such as `_sp200ms`, `_nowin`, `_floor`) to `<backend>_seed<N>` so runs never overwrite defaults.
 
 Run `python run_cse.py --help` for additional options (all flags also work with `bash docker/run.sh`).
 

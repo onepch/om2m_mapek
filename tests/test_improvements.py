@@ -69,6 +69,34 @@ class QoSThresholdsTest(unittest.TestCase):
         self.assertEqual(asyncio.run(run_case(False)), (0, "rf"))
         self.assertEqual(asyncio.run(run_case(True)), (1, "overload_floor"))
 
+    def test_overload_floor_with_rule_recovery_escalates_l1_to_l2(self):
+        class ZeroRF:
+            def predict(self, sample):
+                return {"status": "ok", "rf_level": 0, "rf_prediction": 0, "inference_ms": 1.0}
+
+        async def ok_probe():
+            return {"status": "ok", "elapsed_ms": 2.0}
+
+        async def run_case(policy):
+            ctrl = QoSController(
+                8, 16000, 500, 1500,
+                recovery_policy=policy, enforce_overload_floor=True,
+            )
+            ctrl.level = 1
+            sample = dict(
+                timestamp=1, local_rtt_ms=100, mn_real_cpu_pct=100,
+                mn_real_ram_mb=500, local_success_rate_pct=100,
+                local_throughput_rps=30,
+            )
+            advisor = ZeroRF()
+            for _ in range(5):
+                # High-priority overload (rho_high >= UP_THRESHOLD) triggers candidate=2
+                res = await ctrl.decide(sample, 1.2, 0.9, 20, True, advisor=advisor, cloud_probe=ok_probe)
+            return ctrl.level, res["decision_source"]
+
+        self.assertEqual(asyncio.run(run_case("original")), (2, "overload_floor"))
+        self.assertEqual(asyncio.run(run_case("rule")), (2, "overload_floor"))
+
 
 class ControllerAblationAndPenaltyTest(unittest.IsolatedAsyncioTestCase):
     def test_ablation_flags(self):
@@ -125,6 +153,10 @@ class ControllerAblationAndPenaltyTest(unittest.IsolatedAsyncioTestCase):
 
     def test_run_subdir_name_and_consistency_keys(self):
         self.assertEqual(runner.run_subdir_name("sim", 1), "sim_seed1")
+        self.assertEqual(
+            runner.run_subdir_name("om2m", 1, overload_floor=True),
+            "om2m_seed1_floor",
+        )
         self.assertEqual(
             runner.run_subdir_name("sim", 2, no_window=True, switch_penalty_ms=200.0),
             "sim_seed2_nowin_sp200ms",

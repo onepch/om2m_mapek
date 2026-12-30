@@ -273,20 +273,23 @@ def run_mode(args, mode, out, dirs, seed=None, log_prefix=None, subdir=None):
                     "--rf-symptom", "1", "--rf-score", "0.005266"]
             if getattr(args, "overload_floor", False):
                 cmd.append("--overload-floor")
+        resolved_subdir = subdir or run_subdir_name(
+            "om2m",
+            seed,
+            no_window=getattr(args, "no_window", False) and mode == "mapek",
+            no_hysteresis=getattr(args, "no_hysteresis", False) and mode == "mapek",
+            no_dwell=getattr(args, "no_dwell", False) and mode == "mapek",
+            switch_penalty_ms=getattr(args, "switch_penalty_ms", 0.0),
+            overload_floor=getattr(args, "overload_floor", False) and mode == "mapek-ml",
+            tag=getattr(args, "tag", None),
+        )
+        if resolved_subdir != f"om2m_seed{seed}":
+            cmd += ["--subdir", resolved_subdir]
         log(f"開始 {mode}，seed={seed}")
         with managed(cmd, cwd=ROOT) as experiment:
             code = experiment.wait()
             if code:
                 raise subprocess.CalledProcessError(code, cmd)
-    resolved_subdir = subdir or run_subdir_name(
-        "om2m",
-        seed,
-        no_window=getattr(args, "no_window", False) and mode == "mapek",
-        no_hysteresis=getattr(args, "no_hysteresis", False) and mode == "mapek",
-        no_dwell=getattr(args, "no_dwell", False) and mode == "mapek",
-        switch_penalty_ms=getattr(args, "switch_penalty_ms", 0.0),
-        tag=getattr(args, "tag", None),
-    )
     settings = out / resolved_subdir / mode / "run_config.json"
     config = json.loads(settings.read_text())
     config["cse_warmup_s"] = args.warmup
@@ -449,6 +452,7 @@ def main():
             no_hysteresis=args.no_hysteresis and "mapek" in modes,
             no_dwell=args.no_dwell and "mapek" in modes,
             switch_penalty_ms=args.switch_penalty_ms,
+            overload_floor=args.overload_floor and "mapek-ml" in modes,
             tag=args.tag,
         )
         for mode in modes:

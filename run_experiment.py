@@ -117,7 +117,8 @@ def _extract_http_trace(trace, raw_status, status, now_pc):
 
 
 def run_subdir_name(backend, seed, *, no_window=False, no_hysteresis=False,
-                    no_dwell=False, switch_penalty_ms=0.0, tag=None):
+                    no_dwell=False, switch_penalty_ms=0.0,
+                    overload_floor=False, tag=None):
     """Build run directory name so ablation/penalty variants do not overwrite baseline runs."""
     parts = [f"{backend}_seed{seed}"]
     if no_window:
@@ -129,6 +130,8 @@ def run_subdir_name(backend, seed, *, no_window=False, no_hysteresis=False,
     if switch_penalty_ms > 0:
         sp_txt = f"{switch_penalty_ms:g}".replace(".", "p")
         parts.append(f"sp{sp_txt}ms")
+    if overload_floor:
+        parts.append("floor")
     if tag:
         cleaned = "".join(ch if ch.isalnum() or ch in ("-", "_") else "-" for ch in str(tag)).strip("-_")
         if cleaned:
@@ -474,6 +477,8 @@ def main():
                         help="In mapek-ml, prevent RF from choosing a level below the overload trigger")
     parser.add_argument("--tag", default=None,
                         help="Optional suffix added to the <backend>_seed<N> output folder")
+    parser.add_argument("--subdir", default=None,
+                        help=argparse.SUPPRESS)
     parser.add_argument(
         "--recovery-policy", choices=("original", "rule"), default="original",
         help="Keep Stage 8 decisions or require rule-approved recovery",
@@ -612,13 +617,14 @@ def main():
     finally:
         loop.close()
 
-    subdir = run_subdir_name(
+    subdir = args.subdir or run_subdir_name(
         args.backend,
         args.seed,
         no_window=args.no_window,
         no_hysteresis=args.no_hysteresis,
         no_dwell=args.no_dwell,
         switch_penalty_ms=args.switch_penalty_ms,
+        overload_floor=args.overload_floor,
         tag=args.tag,
     )
     folder = Path(args.out) / subdir / args.mode

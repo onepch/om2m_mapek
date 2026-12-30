@@ -148,15 +148,15 @@ class QoSController(Controller):
                     and prediction["rf_level"] in (0, 1, 2)):
                 target = prediction["rf_level"]
                 result["decision_source"] = "rf"
+                if (self.enforce_overload_floor and candidate > self.level
+                        and target < candidate):
+                    target = candidate
+                    result["decision_source"] = "overload_floor"
                 if self.recovery_policy == "rule" and target < self.level:
                     # An escalation trigger cannot authorize a downgrade.
                     result["decision_source"] = "recovery_guard"
                     result["planned_level"] = target
                     return result
-                if (self.enforce_overload_floor and candidate > self.level
-                        and target < candidate):
-                    target = candidate
-                    result["decision_source"] = "overload_floor"
             else:
                 result["decision_source"] = "rule_fallback"
 
