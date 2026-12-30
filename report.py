@@ -1,5 +1,6 @@
 """彙整指標、驗收統計並畫圖。用法：python3 report.py results/sim_seed1 [--batch]"""
 import argparse
+from bisect import bisect_left
 import csv
 import json
 import math
@@ -14,10 +15,13 @@ DEFAULT_BURST_PHASES = ("peak", "alarm_storm")
 DEFAULT_OVERLOAD_PHASES = ("peak", "alarm_storm")
 OVERLOAD_TARGET_LEVELS = {"peak": 1, "alarm_storm": 2}
 CONSISTENCY_KEYS = (
+    "seed",
+    "backend",
     "pool_mode",
     "pool_workers",
     "request_timeout_s",
     "probe_timeout_s",
+    "sample_interval_s",
     "recovery_policy",
     "rf_cpu_cores",
     "mn_ram_mb",
@@ -65,6 +69,118 @@ def phase_bounds(phases=C.PHASES):
             bounds[name] = (bounds[name][0], end)
         cursor = end
     return bounds, cursor
+
+
+def phase_timeline(phases=C.PHASES):
+    """回傳依時間順序合併相鄰同名階段的 [{name, start, end}, ...]。"""
+    timeline = []
+    cursor = 0.0
+    for name, duration, _, _ in phases:
+        end = cursor + float(duration)
+        if timeline and timeline[-1]["name"] == name:
+            timeline[-1]["end"] = end
+        else:
+            timeline.append({"name": name, "start": cursor, "end": end})
+        cursor = end
+    return timeline
+
+
+def phase_at(t_val, timeline):
+    for item in timeline:
+        if item["start"] - 1e-9 <= t_val < item["end"] - 1e-9:
+            return item["name"]
+    return timeline[-1]["name"] if timeline else ""
+
+
+def align_requests_to_samples(requests, samples, default_interval=C.SAMPLE_INTERVAL):
+    """依時間戳將請求對齊至監控取樣窗 (t_prev, t_cur]。"""
+    ordered_samples = sorted(samples, key=lambda s: float(s["t"]))
+    bins = [[] for _ in ordered_samples]
+    if not ordered_samples:
+        return ordered_samples, bins, [], len(requests)
+
+    sample_times = [float(s["t"]) for s in ordered_samples]
+    intervals = [
+        max(1e-6, sample_times[i] - (sample_times[i - 1] if i > 0 else 0.0))
+        for i in range(len(sample_times))
+    ]
+    tail_slack = max(default_interval, intervals[-1])
+    out_of_range = 0
+
+    for req in requests:
+        t_req = float(req["t"])
+        idx = bisect_left(sample_times, t_req)
+        if idx < len(bins):
+            bins[idx].append(req)
+        elif t_req <= sample_times[-1] + tail_slack:
+            bins[-1].append(req)
+        else:
+            out_of_range += 1
+    return ordered_samples, bins, intervals, out_of_range
+
+
+def verify_mode_consistency(mode_dirs, data=None):
+    """抽查同輪各模式的 run_config.json 與請求筆數，確認沒有混用不同設定。"""
+    warnings = []
+    configs = {}
+    seen = {}
+    for mode, mdir in mode_dirs.items():
+        cfg = load_run_config(mdir)
+        configs[mode] = cfg
+        if not cfg:
+            warnings.append(f"{mode}: 缺少 run_config.json，無法驗證設定")
+            continue
+        for key in CONSISTENCY_KEYS:
+            val = cfg.get(key)
+            if val is None and key in ("recovery_policy", "rf_cpu_cores", "model_sha256") and mode not in ("mapek-qos", "mapek-ml"):
+                continue
+            if key == "model_sha256" and mode != "mapek-ml":
+                continue
+            if key not in seen:
+                seen[key] = (val, mode)
+            elif seen[key][0] != val:
+                warnings.append(
+                    f"設定混用 [{key}]: {seen[key][1]}={seen[key][0]} vs {mode}={val}"
+                )
+
+    req_counts = {}
+    for mode, mdir in mode_dirs.items():
+        if data and mode in data:
+            req_counts[mode] = len(data[mode][0])
+        elif (mdir / "requests.csv").is_file():
+            req_counts[mode] = len(read(mdir / "requests.csv"))
+    if len(set(req_counts.values())) > 1:
+        detail = ", ".join(f"{m}={c}" for m, c in req_counts.items())
+        warnings.append(f"各模式請求筆數不一致 ({detail})")
+
+    ref_cfg = next((c for c in configs.values() if c), {})
+    parts = []
+    if ref_cfg.get("seed") is not None:
+        parts.append(f"seed={ref_cfg['seed']}")
+    if ref_cfg.get("backend"):
+        parts.append(f"backend={ref_cfg['backend']}")
+    if ref_cfg.get("pool_mode"):
+        parts.append(f"pool={ref_cfg['pool_mode']}({ref_cfg.get('pool_workers', 64)})")
+    if ref_cfg.get("request_timeout_s") is not None:
+        parts.append(f"timeout={ref_cfg['request_timeout_s']}s")
+    if ref_cfg.get("rf_cpu_cores") is not None:
+        parts.append(f"cores={ref_cfg['rf_cpu_cores']}")
+    if ref_cfg.get("mn_ram_mb") is not None:
+        parts.append(f"ram={ref_cfg['mn_ram_mb']}MB")
+    if ref_cfg.get("recovery_policy"):
+        parts.append(f"recovery={ref_cfg['recovery_policy']}")
+    summary = "｜".join(parts) if parts else "無 run_config.json"
+    if warnings:
+        summary += f"｜警告 {len(warnings)} 項"
+    elif req_counts:
+        summary += f"｜CSV抽查一致 ({next(iter(req_counts.values()))} 筆)"
+    return {
+        "ok": not warnings,
+        "warnings": warnings,
+        "configs": configs,
+        "req_counts": req_counts,
+        "summary": summary,
+    }
 
 
 def _resolve_phase_span(phase_name, requests, bounds):
@@ -690,7 +806,7 @@ def print_table(
             print(f"  {mode:<10} 成功率>=90%: {sr_txt:<28} 穩定回到 L0: {l0_txt}")
 
 
-def plot(folder, data):
+def plot(folder, data, consistency=None):
     try:
         import matplotlib
         matplotlib.use("Agg")
@@ -698,29 +814,64 @@ def plot(folder, data):
     except ImportError:
         print("未安裝 matplotlib，略過畫圖")
         return
-    figure, axes = plt.subplots(4, 1, figsize=(11, 11), sharex=True)
+
+    timeline = phase_timeline()
+    figure, axes = plt.subplots(5, 1, figsize=(11, 13), sharex=True)
+    has_missing_p95 = False
     for mode, (requests, samples) in data.items():
-        t = [float(s["t"]) for s in samples]
-        buckets = {}
-        for r in requests:  # 依送出時間分成每秒一格
-            buckets.setdefault(int(float(r["t"])), []).append(r)
-        seconds = sorted(buckets)
-        stats = [summarize(buckets[s]) for s in seconds]
-        axes[0].plot(seconds, [s[2] for s in stats], label=mode)
-        axes[1].plot(seconds, [s[0] for s in stats], label=mode)
-        axes[2].plot(t, [float(s["local_cpu_pct"]) for s in samples], label=mode)
-        axes[3].step(t, [int(s["level"]) for s in samples], where="post", label=mode)
+        ordered_samples, bins, _, _ = align_requests_to_samples(requests, samples)
+        t = [float(s["t"]) for s in ordered_samples]
+        stats = [summarize(b) for b in bins]
+        p95_vals = [st[2] for st in stats]
+        sr_vals = [st[0] if b else math.nan for st, b in zip(stats, bins)]
+        fail_local = [sum(1 for r in b if r["route"] == "local" and r["status"] != "ok") for b in bins]
+        fail_cloud = [sum(1 for r in b if r["route"] == "cloud" and r["status"] != "ok") for b in bins]
+
+        line, = axes[0].plot(t, p95_vals, label=mode)
+        miss_t = [ti for ti, b, val in zip(t, bins, p95_vals) if b and not math.isfinite(val)]
+        if miss_t:
+            has_missing_p95 = True
+            axes[0].scatter(miss_t, [0.0] * len(miss_t), marker="x", s=26, color=line.get_color(), zorder=5)
+
+        axes[1].plot(t, sr_vals, label=mode, color=line.get_color())
+        axes[2].plot(t, fail_local, label=f"{mode} (local)", color=line.get_color(), linestyle="-")
+        axes[2].plot(t, fail_cloud, label=f"{mode} (cloud)", color=line.get_color(), linestyle="--")
+        axes[3].plot(t, [float(s["local_cpu_pct"]) for s in ordered_samples], label=mode, color=line.get_color())
+        axes[4].step(t, [int(s["level"]) for s in ordered_samples], where="post", label=mode, color=line.get_color())
+
+    if has_missing_p95:
+        axes[0].scatter([], [], marker="x", color="black", label="N/A (0 ok requests)")
+
+    for idx, item in enumerate(timeline):
+        for axis in axes:
+            if idx % 2 == 0:
+                axis.axvspan(item["start"], item["end"], color="#888888", alpha=0.07)
+            axis.axvline(item["start"], color="#aaaaaa", linestyle=":", linewidth=0.7, alpha=0.6)
+        axes[0].text(
+            (item["start"] + item["end"]) / 2,
+            0.98,
+            item["name"],
+            transform=axes[0].get_xaxis_transform(),
+            ha="center",
+            va="top",
+            fontsize=8,
+            color="#555555",
+        )
+
     titles = [
-        "P95 RTT (ms, successful only)",
+        "P95 RTT (ms, successful only; x = missing/0 ok)",
         "Success rate (%)",
+        "Actual failed requests per sample (solid=local, dashed=cloud)",
         "Local CPU, simulated (%)",
-        "Offload level",
+        "Offload level (0=local, 1=partial, 2=cloud)",
     ]
     for axis, title in zip(axes, titles):
         axis.set_title(title)
         axis.grid(alpha=0.3)
-        axis.legend()
-    axes[3].set_xlabel("time (s)")
+        axis.legend(fontsize=8, ncol=2)
+    axes[4].set_xlabel("time (s)")
+    if consistency is not None:
+        figure.suptitle(consistency["summary"], fontsize=9, y=0.995)
     figure.tight_layout()
     figure.savefig(folder / "compare.png", dpi=110)
     print(f"圖檔：{folder / 'compare.png'}")
@@ -755,6 +906,8 @@ def check_batch_consistency(seed_results):
             if not cfg:
                 continue
             for key in CONSISTENCY_KEYS:
+                if key == "seed":
+                    continue
                 val = cfg.get(key)
                 if val is None and key in ("recovery_policy", "rf_cpu_cores", "model_sha256") and mode == "baseline":
                     continue
@@ -979,6 +1132,15 @@ def main():
     if not evaluated:
         sys.exit("找不到任何結果")
 
+    mode_dirs = {m: folder / m for m in evaluated["data"]}
+    consistency = verify_mode_consistency(mode_dirs, evaluated["data"])
+    if consistency["warnings"]:
+        print("\n[設定一致性警告]")
+        for w in consistency["warnings"]:
+            print("  !", w)
+    else:
+        print(f"\n[CSV / 設定抽查] {consistency['summary']}")
+
     print_table(
         evaluated["data"],
         decisions_map=evaluated["decisions"],
@@ -987,7 +1149,7 @@ def main():
         recovery_window=args.recovery_window,
         recovery_step=args.recovery_step,
     )
-    plot(folder, evaluated["data"])
+    plot(folder, evaluated["data"], consistency=consistency)
 
 
 if __name__ == "__main__":

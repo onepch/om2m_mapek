@@ -166,6 +166,9 @@ Results are saved under `results/auto/YYYYMMDD-HHMMSS-seedN/`, with CSE logs in 
 - `compare.png`: comparison plots of P95 RTT, success rate, simulated CPU, and offload level.
 - `dashboard.html`: an interactive dashboard for replaying request routing, queue length, CPU usage, offload levels, P95 RTT, and failure rate over time (also supports combining results across runs).
 - `diagnostics.html`: an interactive diagnostics report from `diagnose.py` breaking down MN/IN HTTP executor queue time, HTTP processing time, failure reasons, and RF feature/decision comparisons (with sensitivity checks when `mapek-ml` runs with `--trust-model`).
+- `om2m_evidence.json`: captured from live MN-CSE and IN-CSE resource trees (`LOADTEST` containers and latest `<m2m:cin>`) right before shutdown.
+
+See [docs/architecture.md](docs/architecture.md) and [docs/architecture.svg](docs/architecture.svg) for the single-container dual-CSE architecture diagram, GET probe vs CIN write RTT comparison, and verification commands.
 
 A paired run produces separate `mapek-qos/` and `mapek-ml/` directories under `om2m_seedN/`.
 

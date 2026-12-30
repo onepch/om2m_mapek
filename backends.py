@@ -5,6 +5,7 @@ import urllib.error
 import urllib.request
 from time import perf_counter
 from concurrent.futures import ThreadPoolExecutor
+import xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape
 
 NS = 'xmlns:m2m="http://www.onem2m.org/xml/protocols"'
@@ -195,6 +196,84 @@ class OM2MClient:
             "status": status,
             "http_status": http_status,
             "elapsed_ms": (perf_counter() - start) * 1000,
+        }
+
+    def _get_xml(self, url):
+        auth = "admin:admin"
+        request = urllib.request.Request(
+            url,
+            method="GET",
+            headers={
+                "X-M2M-Origin": auth,
+                "Authorization": "Basic " + base64.b64encode(auth.encode()).decode(),
+                "Accept": "application/xml",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                return response.status, response.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as error:
+            body = ""
+            if error.fp is not None:
+                body = error.fp.read().decode("utf-8", errors="replace")
+            return error.code, body
+        except (TimeoutError, urllib.error.URLError, OSError) as exc:
+            return 0, str(exc)
+
+    def snapshot_evidence(self):
+        """Query CSE resource tree (AE/containers) and latest CINs to prove real writes."""
+        def parse_root(text):
+            try:
+                root = ET.fromstring(text)
+            except ET.ParseError:
+                return None
+            return root
+
+        def find_text(elem, tag):
+            if elem is None:
+                return ""
+            for child in elem.iter():
+                if child.tag.split("}")[-1] == tag:
+                    return (child.text or "").strip()
+            return ""
+
+        base_status, base_xml = self._get_xml(f"{self.root}?rcn=5")
+        base_tree = []
+        base_elem = parse_root(base_xml) if base_status == 200 else None
+        if base_elem is not None:
+            for ch in base_elem:
+                name = ch.tag.split("}")[-1]
+                if name == "ch":
+                    base_tree.append({"typ": ch.attrib.get("typ", ""), "uri": (ch.text or "").strip()})
+
+        ae_status, ae_xml = self._get_xml(f"{self.root}/LOADTEST?rcn=5")
+        containers = {}
+        for prio in ("low", "high"):
+            cnt_status, cnt_xml = self._get_xml(f"{self.root}/LOADTEST/{prio}?rcn=1")
+            cnt_elem = parse_root(cnt_xml) if cnt_status == 200 else None
+            la_status, la_xml = self._get_xml(f"{self.root}/LOADTEST/{prio}/la")
+            la_elem = parse_root(la_xml) if la_status == 200 else None
+            containers[prio] = {
+                "http_status": cnt_status,
+                "resource_id": find_text(cnt_elem, "ri"),
+                "cni": find_text(cnt_elem, "cni"),
+                "mni": find_text(cnt_elem, "mni"),
+                "latest_cin": {
+                    "http_status": la_status,
+                    "ri": find_text(la_elem, "ri"),
+                    "ct": find_text(la_elem, "ct"),
+                    "con": find_text(la_elem, "con"),
+                    "xml": la_xml.strip() if la_status == 200 else "",
+                },
+            }
+
+        return {
+            "root_url": self.root,
+            "cse_http_status": base_status,
+            "cse_children": base_tree,
+            "ae_http_status": ae_status,
+            "ae_xml_present": ae_status == 200 and bool(ae_xml),
+            "containers": containers,
         }
 
     async def probe(self):

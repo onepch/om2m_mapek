@@ -116,7 +116,7 @@ def _extract_http_trace(trace, raw_status, status, now_pc):
     return "", "", "", raw_status
 
 
-async def run(args, probes=None, shadow=None,advisor=None,rf_decisions=None,):
+async def run(args, probes=None, shadow=None, advisor=None, rf_decisions=None, evidence=None):
     loop = asyncio.get_running_loop()
     local = CapacityModel(C.LOCAL_WORKERS, C.SERVICE_TIME, C.QUEUE_LIMIT)
     cloud = CapacityModel(C.CLOUD_WORKERS, C.SERVICE_TIME, C.QUEUE_LIMIT)
@@ -351,6 +351,15 @@ async def run(args, probes=None, shadow=None,advisor=None,rf_decisions=None,):
         await asyncio.gather(*tasks, monitor_task, *probe_tasks)
         if shadow is not None:
             await shadow.finish()
+        if evidence is not None and clients:
+            for role, client in clients.items():
+                if hasattr(client, "snapshot_evidence"):
+                    try:
+                        evidence[role] = await loop.run_in_executor(
+                            None, client.snapshot_evidence
+                        )
+                    except Exception as exc:
+                        evidence[role] = {"error": str(exc)}
         return requests, samples
     finally:
         for executor in created_executors:
@@ -532,8 +541,11 @@ def main():
     loop = VirtualClockLoop() if args.backend == "sim" else asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
     probes = [] if args.probe else None
+    evidence = {} if args.backend == "om2m" else None
     try:
-        requests, samples = loop.run_until_complete(run(args, probes, shadow, advisor, rf_decisions,))
+        requests, samples = loop.run_until_complete(
+            run(args, probes, shadow, advisor, rf_decisions, evidence=evidence)
+        )
     finally:
         loop.close()
 
@@ -601,6 +613,20 @@ def main():
              "cloud_probe_status", "cloud_probe_ms", "mn_probe_ok",
              "decision_ms"],
             rf_decisions,
+        )
+    if evidence:
+        ev_payload = {
+            "mode": args.mode,
+            "seed": args.seed,
+            "http_201_counts": {
+                "local": sum(1 for r in requests if r[3] == "local" and r[10] == 201),
+                "cloud": sum(1 for r in requests if r[3] == "cloud" and r[10] == 201),
+            },
+            "cse_snapshots": evidence,
+        }
+        (folder / "om2m_evidence.json").write_text(
+            json.dumps(ev_payload, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
         )
     print(f"完成：{len(requests)} 筆請求 → {folder}")
 

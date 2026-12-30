@@ -9,6 +9,8 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from backends import OM2MClient
+import dashboard
 import report
 import run_cse
 
@@ -244,6 +246,112 @@ class RunCseTrioBatchTest(unittest.TestCase):
             meta2 = json.loads((batch_dir / "om2m_seed2" / "experiment_meta.json").read_text(encoding="utf-8"))
             self.assertEqual(meta1["execution_order"], ["baseline", "mapek-qos", "mapek-ml"])
             self.assertEqual(meta2["execution_order"], ["mapek-qos", "mapek-ml", "baseline"])
+
+
+class DashboardAndEvidenceTest(unittest.TestCase):
+    def test_timestamp_alignment_dashboard_counts_missing_and_consistency(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            qos = root / "mapek-qos"
+            ml = root / "mapek-ml"
+            # Sample timestamps deliberately uneven (0.5, 1.2)
+            _write_csv(
+                qos / "samples.csv",
+                SMP_HDR + ["local_queue"],
+                [
+                    ["0.5", "0", "30", "0", "100", "0"],
+                    ["1.2", "1", "50", "20", "120", "3"],
+                ],
+            )
+            _write_csv(
+                qos / "requests.csv",
+                REQ_HDR,
+                [
+                    ["0.3", "warmup", "low", "local", "0", "ok", "40"],
+                    ["0.8", "warmup", "low", "local", "1", "timeout", "5000"],
+                    ["1.0", "warmup", "low", "cloud", "1", "error", "100"],
+                ],
+            )
+            (qos / "run_config.json").write_text(
+                json.dumps({"seed": 1, "backend": "om2m", "pool_mode": "shared",
+                            "pool_workers": 64, "request_timeout_s": 5.0,
+                            "recovery_policy": "original"}),
+                encoding="utf-8",
+            )
+            _write_csv(
+                ml / "samples.csv",
+                SMP_HDR + ["local_queue"],
+                [["0.5", "0", "30", "0", "100", "0"]],
+            )
+            _write_csv(
+                ml / "requests.csv",
+                REQ_HDR,
+                [["0.3", "warmup", "low", "local", "0", "ok", "40"]],
+            )
+            (ml / "run_config.json").write_text(
+                json.dumps({"seed": 1, "backend": "om2m", "pool_mode": "shared",
+                            "pool_workers": 64, "request_timeout_s": 5.0,
+                            "recovery_policy": "rule"}),
+                encoding="utf-8",
+            )
+
+            rows = dashboard.load(qos)
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(rows[0]["nl"], 1)
+            self.assertEqual(rows[0]["fl"], 0)
+            self.assertEqual(rows[0]["p95"], 40.0)
+            # Second bucket (0.5, 1.2] has 1 local fail + 1 cloud fail, 0 ok -> p95 None
+            self.assertEqual(rows[1]["fl"], 1)
+            self.assertEqual(rows[1]["fc"], 1)
+            self.assertIsNone(rows[1]["p95"])
+            self.assertEqual(rows[1]["rc"], 120.0)
+            json.dumps(rows, allow_nan=False)
+
+            out_html = root / "dashboard.html"
+            with patch.object(sys, "argv", ["dashboard.py", str(root), "-o", str(out_html)]):
+                dashboard.main()
+            html_text = out_html.read_text(encoding="utf-8")
+            self.assertIn("模擬 CPU", html_text)
+            self.assertIn("本地 vs 雲端 實際失敗筆數", html_text)
+            self.assertIn("設定混用 [recovery_policy]", html_text)
+
+    def test_om2m_client_snapshot_evidence_parses_tree_and_latest_cin(self):
+        client = OM2MClient("http://127.0.0.1:8282", "mn-cse", "mn-name", 5.0)
+        responses = {
+            "http://127.0.0.1:8282/~/mn-cse/mn-name?rcn=5": (
+                200,
+                '<m2m:cb xmlns:m2m="http://www.onem2m.org/xml/protocols">'
+                '<ch typ="2">/mn-cse/mn-name/LOADTEST</ch></m2m:cb>',
+            ),
+            "http://127.0.0.1:8282/~/mn-cse/mn-name/LOADTEST?rcn=5": (
+                200,
+                '<m2m:ae xmlns:m2m="http://www.onem2m.org/xml/protocols"/>',
+            ),
+            "http://127.0.0.1:8282/~/mn-cse/mn-name/LOADTEST/low?rcn=1": (
+                200,
+                '<m2m:cnt xmlns:m2m="http://www.onem2m.org/xml/protocols">'
+                '<ri>/mn-cse/cnt-low</ri><cni>42</cni><mni>1000</mni></m2m:cnt>',
+            ),
+            "http://127.0.0.1:8282/~/mn-cse/mn-name/LOADTEST/low/la": (
+                200,
+                '<m2m:cin xmlns:m2m="http://www.onem2m.org/xml/protocols">'
+                '<ri>/mn-cse/cin-42</ri><ct>20261230T105500</ct><con>23.5</con></m2m:cin>',
+            ),
+            "http://127.0.0.1:8282/~/mn-cse/mn-name/LOADTEST/high?rcn=1": (
+                200,
+                '<m2m:cnt xmlns:m2m="http://www.onem2m.org/xml/protocols">'
+                '<ri>/mn-cse/cnt-high</ri><cni>0</cni><mni>1000</mni></m2m:cnt>',
+            ),
+            "http://127.0.0.1:8282/~/mn-cse/mn-name/LOADTEST/high/la": (404, "not found"),
+        }
+        with patch.object(client, "_get_xml", side_effect=lambda url: responses[url]):
+            ev = client.snapshot_evidence()
+
+        self.assertEqual(ev["cse_http_status"], 200)
+        self.assertEqual(ev["cse_children"][0]["uri"], "/mn-cse/mn-name/LOADTEST")
+        self.assertEqual(ev["containers"]["low"]["cni"], "42")
+        self.assertEqual(ev["containers"]["low"]["latest_cin"]["con"], "23.5")
+        self.assertEqual(ev["containers"]["high"]["latest_cin"]["http_status"], 404)
 
 
 if __name__ == "__main__":
