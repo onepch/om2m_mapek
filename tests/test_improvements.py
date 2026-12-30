@@ -1,3 +1,4 @@
+import asyncio
 import csv
 import json
 from pathlib import Path
@@ -11,6 +12,7 @@ from controller import Controller
 from diagnose import inspect_rf_decisions
 from feature_adapter import RF_FEATURES
 from qos_controller import QoSController
+import report
 import run_experiment as runner
 
 
@@ -44,6 +46,29 @@ class QoSThresholdsTest(unittest.TestCase):
         self.assertEqual(c.cores, 12)
         self.assertEqual(c.memory, 16000)
 
+    def test_overload_floor_prevents_rf_downgrade_when_enabled(self):
+        class LowRF:
+            def predict(self, sample):
+                return {"status": "ok", "rf_level": 0, "rf_prediction": 0, "inference_ms": 1.0}
+
+        async def ok_probe():
+            return {"status": "ok", "elapsed_ms": 2.0}
+
+        async def run_case(floor):
+            ctrl = QoSController(8, 16000, 500, 1500, enforce_overload_floor=floor)
+            sample = dict(
+                timestamp=1, local_rtt_ms=100, mn_real_cpu_pct=100,
+                mn_real_ram_mb=500, local_success_rate_pct=100,
+                local_throughput_rps=30,
+            )
+            advisor = LowRF()
+            for _ in range(5):
+                res = await ctrl.decide(sample, 1.2, 0.1, 20, True, advisor=advisor, cloud_probe=ok_probe)
+            return ctrl.level, res["decision_source"]
+
+        self.assertEqual(asyncio.run(run_case(False)), (0, "rf"))
+        self.assertEqual(asyncio.run(run_case(True)), (1, "overload_floor"))
+
 
 class ControllerAblationAndPenaltyTest(unittest.IsolatedAsyncioTestCase):
     def test_ablation_flags(self):
@@ -67,31 +92,60 @@ class ControllerAblationAndPenaltyTest(unittest.IsolatedAsyncioTestCase):
             lvl = no_dwell.update(3.0 + i * 0.1, 0.2, 0.05, 0)
         self.assertEqual(lvl, 0)
 
-    async def test_switch_penalty_delays_requests_after_switch(self):
-        args = SimpleNamespace(
-            backend="sim", mode="naive", seed=1, recovery_policy="original",
-            request_timeout=1.5, probe_timeout=0.3, progress=False,
-            pool_mode="shared", pool_workers=64,
-            mn_pid=None, mn_ram_mb=None, rf_cpu_cores=None,
-            qos_normal_rtt_ms=500, qos_critical_rtt_ms=1500,
-            no_window=False, no_hysteresis=False, no_dwell=False,
-            switch_penalty_ms=50.0,
+    def test_switch_penalty_delays_requests_after_switch_deterministically(self):
+        def run_sim(penalty_ms):
+            args = SimpleNamespace(
+                backend="sim", mode="naive", seed=1, recovery_policy="original",
+                request_timeout=1.5, probe_timeout=0.3, progress=False,
+                pool_mode="shared", pool_workers=64,
+                mn_pid=None, mn_ram_mb=None, rf_cpu_cores=None,
+                qos_normal_rtt_ms=500, qos_critical_rtt_ms=1500,
+                no_window=False, no_hysteresis=False, no_dwell=False,
+                switch_penalty_ms=penalty_ms, overload_floor=False,
+            )
+            schedule = [(0.55, "peak", "high")]
+            loop = runner.VirtualClockLoop()
+            asyncio.set_event_loop(loop)
+            try:
+                with (
+                    patch.object(runner, "build_schedule", return_value=schedule),
+                    patch.object(runner, "total_duration", return_value=1.0),
+                    patch.object(runner.C, "SAMPLE_INTERVAL", 0.5),
+                    patch.object(runner.C, "UP_THRESHOLD", 0.0),
+                ):
+                    reqs, _ = loop.run_until_complete(runner.run(args))
+            finally:
+                loop.close()
+            return reqs[0][6]
+
+        base_rtt = run_sim(0.0)
+        penalized_rtt = run_sim(200.0)
+        self.assertAlmostEqual(base_rtt, 120.0, places=2)
+        self.assertAlmostEqual(penalized_rtt, 320.0, places=2)
+
+    def test_run_subdir_name_and_consistency_keys(self):
+        self.assertEqual(runner.run_subdir_name("sim", 1), "sim_seed1")
+        self.assertEqual(
+            runner.run_subdir_name("sim", 2, no_window=True, switch_penalty_ms=200.0),
+            "sim_seed2_nowin_sp200ms",
         )
-        schedule = [(0.55, "peak", "high")]
-        with (
-            patch.object(runner, "build_schedule", return_value=schedule),
-            patch.object(runner, "total_duration", return_value=1.0),
-            patch.object(runner.C, "SAMPLE_INTERVAL", 0.5),
-            patch.object(runner.C, "UP_THRESHOLD", 0.0),
-        ):
-            # Force naive switch at t=0.5s, then request at t=0.55s incurs 50ms switch penalty
-            reqs, _ = await runner.run(args)
-        self.assertEqual(len(reqs), 1)
-        self.assertGreaterEqual(reqs[0][6], 160.0)  # 80ms cloud delay + 40ms service + 50ms penalty
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for mode, sp in (("baseline", 0.0), ("mapek", 200.0)):
+                mdir = root / mode
+                mdir.mkdir()
+                (mdir / "requests.csv").write_text("t,phase,priority,route,level,status,rtt_ms\n", encoding="utf-8")
+                (mdir / "run_config.json").write_text(
+                    json.dumps({"seed": 1, "backend": "sim", "switch_penalty_ms": sp, "use_window": True}),
+                    encoding="utf-8",
+                )
+            chk = report.verify_mode_consistency({"baseline": root / "baseline", "mapek": root / "mapek"})
+            self.assertFalse(chk["ok"])
+            self.assertTrue(any("switch_penalty_ms" in w for w in chk["warnings"]))
 
 
 class DiagnoseRFSensitivityTest(unittest.TestCase):
-    def test_flip_summary_score_sensitivity_and_feature_importances(self):
+    def test_flip_summary_uses_model_predict_baseline_and_tracks_mismatch(self):
         class FakeInnerModel:
             feature_importances_ = [0.05] * (len(RF_FEATURES) - 1) + [0.45]
 
@@ -99,10 +153,10 @@ class DiagnoseRFSensitivityTest(unittest.TestCase):
             model = FakeInnerModel()
 
             def predict(self, features):
-                # Flip to 0 if timestamp is small (rel_ts) or performance_score is 0.0
+                # Reconstructed baseline returns 1, rel_ts flips to 0, score0 flips to 0
                 if features["timestamp"] < 1000 or features["performance_score"] == 0.0:
                     return {"prediction": 0, "inference_ms": 1.0}
-                return {"prediction": 2, "inference_ms": 1.0}
+                return {"prediction": 1, "inference_ms": 1.0}
 
         with TemporaryDirectory() as tmp:
             run_dir = Path(tmp)
@@ -127,15 +181,17 @@ class DiagnoseRFSensitivityTest(unittest.TestCase):
                     "decision_source", "window_samples", "planned_level",
                     "cloud_probe_status", "cloud_probe_ms", "mn_probe_ok",
                 ])
+                # Recorded rf_prediction is 2, while FakeModel reconstructed prediction is 1
                 w.writerow([
                     "29.0", "29.03", "0", "1", "0.005266", "ok", "", "2",
                     "12.0", "2", "2", "qos", "rf", "5", "2", "ok", "3.0", "True",
                 ])
 
             rep = inspect_rf_decisions(run_dir, model=FakeModel())
+            self.assertEqual(rep["recorded_mismatch"], {"mismatches": 1, "compared": 1})
             self.assertEqual(rep["flip_summary"]["rel_ts"]["flips"], 1)
-            self.assertEqual(rep["flip_summary"]["rel_ts"]["pct"], 100.0)
             self.assertEqual(rep["flip_summary"]["score0"]["flips"], 1)
+            # score1 matches reconstructed baseline (1), NOT recorded (2) -> 0 flips
             self.assertEqual(rep["flip_summary"]["score1"]["flips"], 0)
             self.assertEqual(rep["feature_importances"][0]["feature"], "performance_score")
             self.assertAlmostEqual(rep["feature_importances"][0]["importance"], 0.45)

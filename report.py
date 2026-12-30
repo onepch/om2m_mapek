@@ -23,10 +23,15 @@ CONSISTENCY_KEYS = (
     "probe_timeout_s",
     "sample_interval_s",
     "recovery_policy",
+    "overload_floor",
     "qos_normal_rtt_ms",
     "qos_critical_rtt_ms",
     "rule_cpu_cores",
     "rule_ram_mb",
+    "switch_penalty_ms",
+    "use_window",
+    "use_hysteresis",
+    "use_dwell",
     "rf_cpu_cores",
     "mn_ram_mb",
     "model_sha256",
@@ -139,7 +144,12 @@ def verify_mode_consistency(mode_dirs, data=None):
             if val is None and key in (
                 "recovery_policy", "qos_normal_rtt_ms", "qos_critical_rtt_ms",
                 "rule_cpu_cores", "rule_ram_mb", "rf_cpu_cores", "model_sha256",
+                "overload_floor",
             ) and mode not in ("mapek-qos", "mapek-ml"):
+                continue
+            if key == "overload_floor" and mode != "mapek-ml":
+                continue
+            if key in ("use_window", "use_hysteresis", "use_dwell") and mode != "mapek":
                 continue
             if key == "model_sha256" and mode != "mapek-ml":
                 continue
@@ -920,7 +930,12 @@ def check_batch_consistency(seed_results):
                 if val is None and key in (
                     "recovery_policy", "qos_normal_rtt_ms", "qos_critical_rtt_ms",
                     "rule_cpu_cores", "rule_ram_mb", "rf_cpu_cores", "model_sha256",
+                    "overload_floor",
                 ) and mode not in ("mapek-qos", "mapek-ml"):
+                    continue
+                if key == "overload_floor" and mode != "mapek-ml":
+                    continue
+                if key in ("use_window", "use_hysteresis", "use_dwell") and mode != "mapek":
                     continue
                 if key == "model_sha256" and mode != "mapek-ml":
                     continue

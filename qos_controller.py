@@ -15,7 +15,8 @@ class QoSController(Controller):
     """
 
     def __init__(self, cores, memory, normal_rtt_ms, critical_rtt_ms,
-                 recovery_policy="original", rule_cores=None, rule_memory=None):
+                 recovery_policy="original", rule_cores=None, rule_memory=None,
+                 enforce_overload_floor=False):
         if recovery_policy not in ("original", "rule"):
             raise ValueError("Invalid recovery policy")
         if rule_cores is not None and rule_cores <= 0:
@@ -23,6 +24,7 @@ class QoSController(Controller):
         if rule_memory is not None and rule_memory <= 0:
             raise ValueError("Rule memory capacity must be positive")
         self.recovery_policy = recovery_policy
+        self.enforce_overload_floor = enforce_overload_floor
         super().__init__("mapek")
         self.cores = cores
         self.memory = memory
@@ -151,6 +153,10 @@ class QoSController(Controller):
                     result["decision_source"] = "recovery_guard"
                     result["planned_level"] = target
                     return result
+                if (self.enforce_overload_floor and candidate > self.level
+                        and target < candidate):
+                    target = candidate
+                    result["decision_source"] = "overload_floor"
             else:
                 result["decision_source"] = "rule_fallback"
 

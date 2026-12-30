@@ -205,9 +205,9 @@ class RunCseTrioBatchTest(unittest.TestCase):
             tmp_path = Path(tmp)
             calls = []
 
-            def fake_run_mode(args, mode, out, dirs, seed=None, log_prefix=None):
-                calls.append((seed, mode, args.recovery_policy, args.request_timeout, args.probe_timeout, log_prefix))
-                mdir = out / f"om2m_seed{seed}" / mode
+            def fake_run_mode(args, mode, out, dirs, seed=None, log_prefix=None, subdir=None):
+                calls.append((seed, mode, args.recovery_policy, args.request_timeout, args.probe_timeout, log_prefix, subdir))
+                mdir = out / (subdir or f"om2m_seed{seed}") / mode
                 mdir.mkdir(parents=True, exist_ok=True)
                 (mdir / "run_config.json").write_text("{}", encoding="utf-8")
 

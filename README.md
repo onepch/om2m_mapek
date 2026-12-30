@@ -88,6 +88,15 @@ python report.py results/sim_seed1
 python dashboard.py results/sim_seed1
 ```
 
+To run switching-cost sensitivity or `mapek` ablation studies without overwriting `results/sim_seed1` (variant flags automatically append a suffix such as `_sp200ms` or `_nowin`, or use `--tag`):
+
+```bash
+python run_experiment.py --backend sim --mode naive --seed 1 --switch-penalty-ms 200
+python run_experiment.py --backend sim --mode mapek --seed 1 --switch-penalty-ms 200
+python run_experiment.py --backend sim --mode mapek --seed 1 --no-window
+python report.py results/sim_seed1_sp200ms
+```
+
 Open `results/sim_seed1/dashboard.html` in a browser to view the simulation.
 
 ### 3. Configure Eclipse OM2M
@@ -156,6 +165,21 @@ python run_cse.py pair --seed 1 --warmup 60 --trust-model
 python run_cse.py pair --seed 1 --pool-mode split --trust-model
 python run_cse.py pair --seed 1 --recovery-policy rule --trust-model
 ```
+
+Compare all three modes (`baseline`, `mapek-qos`, `mapek-ml`) across multiple seeds with rotated execution order and fixed resource/RTT settings:
+
+```bash
+python run_cse.py trio --seeds 1 2 3 --trust-model --cores 12 --ram-mb 8192 --pool-mode split --recovery-policy rule
+```
+
+Key control and experiment flags (also supported in `bash docker/run.sh` and `run_experiment.py`):
+
+- `--qos-normal-rtt-ms` / `--qos-critical-rtt-ms`: calibrated defaults are `500` / `1500` ms.
+- `--rule-cpu-cores` / `--rule-ram-mb`: optional container quota denominators used **only** by the QoS rules (`--cores` / `--ram-mb` still scale RF features so the pretrained model inputs stay consistent; if omitted, rules use host capacity).
+- `--overload-floor`: in `mapek-ml`, prevents the RF model from returning a level lower than the rule-triggered overload level (by default RF may override freely as in Stage 8).
+- `--recovery-policy rule`: keeps rule-gated recovery in both `mapek-qos` and `mapek-ml`.
+- `--order rotate|fixed` and `--seeds ...`: rotates mode execution order per seed in `trio` and writes `batch_summary.csv` via `report.py --batch`.
+- `--switch-penalty-ms` / `--tag` (and `--no-window`, `--no-hysteresis`, `--no-dwell` for `mapek`): opt-in switching delay and ablation switches; automatically suffix output directories so runs never overwrite defaults.
 
 Run `python run_cse.py --help` for additional options (all flags also work with `bash docker/run.sh`).
 

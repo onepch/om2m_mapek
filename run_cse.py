@@ -15,6 +15,7 @@ import time
 from contextlib import contextmanager, suppress
 
 import config as C
+from run_experiment import run_subdir_name
 
 ROOT = Path(__file__).resolve().parent
 RELEASE = "eclipse-om2m-v1-4-1"
@@ -221,7 +222,7 @@ def confirm_ready(role, process):
         raise RuntimeError(f"{role.upper()}-CSE 無法回應或已重啟，取消本次實驗。")
 
 
-def run_mode(args, mode, out, dirs, seed=None, log_prefix=None):
+def run_mode(args, mode, out, dirs, seed=None, log_prefix=None, subdir=None):
     seed = (1 if args.seed is None else args.seed) if seed is None else seed
     check_ports()
     logs = (out / "logs" / log_prefix / mode) if log_prefix else (out / "logs" / mode)
@@ -245,6 +246,17 @@ def run_mode(args, mode, out, dirs, seed=None, log_prefix=None):
             "--pool-workers", str(args.pool_workers),
             "--progress",
         ]
+        if getattr(args, "switch_penalty_ms", 0.0) > 0:
+            cmd += ["--switch-penalty-ms", str(args.switch_penalty_ms)]
+        if getattr(args, "tag", None):
+            cmd += ["--tag", str(args.tag)]
+        if mode == "mapek":
+            if getattr(args, "no_window", False):
+                cmd.append("--no-window")
+            if getattr(args, "no_hysteresis", False):
+                cmd.append("--no-hysteresis")
+            if getattr(args, "no_dwell", False):
+                cmd.append("--no-dwell")
         if mode in PAIR:
             cmd += [
                 "--qos-cpu-cores", str(args.cores),
@@ -259,12 +271,23 @@ def run_mode(args, mode, out, dirs, seed=None, log_prefix=None):
         if mode == "mapek-ml":
             cmd += ["--rf-model", str(MODEL), "--trust-model",
                     "--rf-symptom", "1", "--rf-score", "0.005266"]
+            if getattr(args, "overload_floor", False):
+                cmd.append("--overload-floor")
         log(f"開始 {mode}，seed={seed}")
         with managed(cmd, cwd=ROOT) as experiment:
             code = experiment.wait()
             if code:
                 raise subprocess.CalledProcessError(code, cmd)
-    settings = out / f"om2m_seed{seed}" / mode / "run_config.json"
+    resolved_subdir = subdir or run_subdir_name(
+        "om2m",
+        seed,
+        no_window=getattr(args, "no_window", False) and mode == "mapek",
+        no_hysteresis=getattr(args, "no_hysteresis", False) and mode == "mapek",
+        no_dwell=getattr(args, "no_dwell", False) and mode == "mapek",
+        switch_penalty_ms=getattr(args, "switch_penalty_ms", 0.0),
+        tag=getattr(args, "tag", None),
+    )
+    settings = out / resolved_subdir / mode / "run_config.json"
     config = json.loads(settings.read_text())
     config["cse_warmup_s"] = args.warmup
     config["cse_startup_timeout_s"] = args.startup_timeout
@@ -312,6 +335,18 @@ def main():
                         help="QoS 正常 RTT 上限（ms）")
     parser.add_argument("--qos-critical-rtt-ms", type=float, default=C.QOS_CRITICAL_RTT_MS,
                         help="QoS 嚴重 RTT 門檻（ms）")
+    parser.add_argument("--overload-floor", action="store_true",
+                        help="mapek-ml 過載觸發時不允許 RF 降回低於規則觸發等級")
+    parser.add_argument("--no-window", action="store_true",
+                        help="mapek 消融：停用多筆視窗投票")
+    parser.add_argument("--no-hysteresis", action="store_true",
+                        help="mapek 消融：停用遲滯帶")
+    parser.add_argument("--no-dwell", action="store_true",
+                        help="mapek 消融：停用最短停留時間")
+    parser.add_argument("--switch-penalty-ms", type=float, default=0.0,
+                        help="切換等級後 1 秒內額外加入的穩定延遲（ms）")
+    parser.add_argument("--tag", default=None,
+                        help="附加在 om2m_seed<N> 資料夾名稱後的識別字尾")
     parser.add_argument("--trust-model", action="store_true", help="確認信任模型來源")
     parser.add_argument("--recovery-policy", choices=["original", "rule"], default="original")
     parser.add_argument("--pool-mode", choices=["shared", "split"], default="shared",
@@ -341,6 +376,12 @@ def main():
         parser.error("--rule-cpu-cores 必須為正整數")
     if args.rule_ram_mb is not None and (not math.isfinite(args.rule_ram_mb) or args.rule_ram_mb <= 0):
         parser.error("--rule-ram-mb 必須為有限正數")
+    if not math.isfinite(args.switch_penalty_ms) or args.switch_penalty_ms < 0:
+        parser.error("--switch-penalty-ms 必須為非負有限數")
+    if (args.no_window or args.no_hysteresis or args.no_dwell) and base_modes != ("mapek",):
+        parser.error("--no-window、--no-hysteresis、--no-dwell 僅支援單跑 mapek")
+    if args.overload_floor and "mapek-ml" not in base_modes:
+        parser.error("--overload-floor 僅適用於含 mapek-ml 的實驗")
     if args.pool_workers <= 0:
         parser.error("--pool-workers 必須是正整數")
     if args.pool_mode == "split" and args.pool_workers < 2:
@@ -386,6 +427,12 @@ def main():
         "qos_critical_rtt_ms": args.qos_critical_rtt_ms,
         "rule_cpu_cores": args.rule_cpu_cores,
         "rule_ram_mb": args.rule_ram_mb,
+        "overload_floor": args.overload_floor if "mapek-ml" in base_modes else None,
+        "switch_penalty_ms": args.switch_penalty_ms,
+        "use_window": not args.no_window,
+        "use_hysteresis": not args.no_hysteresis,
+        "use_dwell": not args.no_dwell,
+        "tag": args.tag,
         "cse_warmup_s": args.warmup,
         "cse_startup_timeout_s": args.startup_timeout,
         "model_sha256": SHA256 if "mapek-ml" in base_modes else None,
@@ -395,9 +442,21 @@ def main():
         log(f"seed={seed} 執行順序：{list(modes)}")
         started_at = datetime.now().isoformat(timespec="seconds")
         log_prefix = f"seed{seed}" if batch else None
+        subdir = run_subdir_name(
+            "om2m",
+            seed,
+            no_window=args.no_window and "mapek" in modes,
+            no_hysteresis=args.no_hysteresis and "mapek" in modes,
+            no_dwell=args.no_dwell and "mapek" in modes,
+            switch_penalty_ms=args.switch_penalty_ms,
+            tag=args.tag,
+        )
         for mode in modes:
-            run_mode(args, mode, out, dirs, seed=seed, log_prefix=log_prefix)
-        folder = out / f"om2m_seed{seed}"
+            if subdir != f"om2m_seed{seed}":
+                run_mode(args, mode, out, dirs, seed=seed, log_prefix=log_prefix, subdir=subdir)
+            else:
+                run_mode(args, mode, out, dirs, seed=seed, log_prefix=log_prefix)
+        folder = out / subdir
         seed_meta = dict(
             shared_meta,
             seed=seed,

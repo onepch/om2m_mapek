@@ -199,7 +199,7 @@ def _run_identity(mode_dir, root):
     """Identify the backend/seed group of a mode directory to avoid mixing runs."""
     cur = mode_dir.parent
     while True:
-        match = re.fullmatch(r"(?:om2m|sim)_seed(\d+)", cur.name)
+        match = re.fullmatch(r"(?:om2m|sim)_seed(\d+)(?:_.+)?", cur.name)
         if match:
             return cur.name, int(match.group(1))
         match = re.search(r"(?:^|[-_])seed(\d+)$", cur.name)

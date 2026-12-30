@@ -158,6 +158,8 @@ def inspect_rf_decisions(run_dir, model=None):
     sens_keys = ("sym0", "sym1", "sym2", "rel_ts", "score0", "score05", "score1")
     flip_counts = {k: 0 for k in sens_keys}
     sens_total = 0
+    recorded_compared = 0
+    recorded_mismatches = 0
     for row in decisions:
         polls.append({
             "t": float(row["t"]),
@@ -182,11 +184,11 @@ def inspect_rf_decisions(run_dir, model=None):
             )
         sensitivity = None
         if features is not None and model is not None:
-            base_pred = (
-                int(row["rf_prediction"])
-                if row.get("rf_prediction") not in (None, "")
-                else model.predict(features)["prediction"]
-            )
+            reconstructed_pred = model.predict(features)["prediction"]
+            if row.get("rf_prediction") not in (None, ""):
+                recorded_compared += 1
+                if int(row["rf_prediction"]) != reconstructed_pred:
+                    recorded_mismatches += 1
             sensitivity = {
                 f"sym{sym}": model.predict(dict(features, symptom_encoded=sym))["prediction"]
                 for sym in (0, 1, 2)
@@ -197,7 +199,7 @@ def inspect_rf_decisions(run_dir, model=None):
             sensitivity["score1"] = model.predict(dict(features, performance_score=1.0))["prediction"]
             sens_total += 1
             for k in sens_keys:
-                if sensitivity[k] != base_pred:
+                if sensitivity[k] != reconstructed_pred:
                     flip_counts[k] += 1
         records.append({
             "t": row["t"],
@@ -248,6 +250,10 @@ def inspect_rf_decisions(run_dir, model=None):
         "polls": polls,
         "records": records,
         "flip_summary": flip_summary,
+        "recorded_mismatch": {
+            "mismatches": recorded_mismatches,
+            "compared": recorded_compared,
+        },
         "feature_importances": feature_importances,
     }
 
@@ -300,7 +306,12 @@ def _rf_verdicts(rf_report):
             f"{k}={v['flips']}/{v['total']} ({v['pct']:.1f}%)"
             for k, v in flips.items()
         )
-        verdicts.append(f"敏感度翻轉率：{parts}")
+        verdicts.append(f"敏感度翻轉率 (基準=model.predict)：{parts}")
+    mismatch = rf_report.get("recorded_mismatch") or {}
+    if mismatch.get("compared", 0) > 0:
+        verdicts.append(
+            f"重建預測與紀錄 rf_prediction 不一致：{mismatch['mismatches']}/{mismatch['compared']} 筆"
+        )
     imps = rf_report.get("feature_importances") or []
     if imps:
         top3 = ", ".join(f"{item['feature']}={item['importance']:.3f}" for item in imps[:3])

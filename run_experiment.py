@@ -116,6 +116,26 @@ def _extract_http_trace(trace, raw_status, status, now_pc):
     return "", "", "", raw_status
 
 
+def run_subdir_name(backend, seed, *, no_window=False, no_hysteresis=False,
+                    no_dwell=False, switch_penalty_ms=0.0, tag=None):
+    """Build run directory name so ablation/penalty variants do not overwrite baseline runs."""
+    parts = [f"{backend}_seed{seed}"]
+    if no_window:
+        parts.append("nowin")
+    if no_hysteresis:
+        parts.append("nohyst")
+    if no_dwell:
+        parts.append("nodwell")
+    if switch_penalty_ms > 0:
+        sp_txt = f"{switch_penalty_ms:g}".replace(".", "p")
+        parts.append(f"sp{sp_txt}ms")
+    if tag:
+        cleaned = "".join(ch if ch.isalnum() or ch in ("-", "_") else "-" for ch in str(tag)).strip("-_")
+        if cleaned:
+            parts.append(cleaned)
+    return "_".join(parts)
+
+
 async def run(args, probes=None, shadow=None, advisor=None, rf_decisions=None, evidence=None):
     loop = asyncio.get_running_loop()
     local = CapacityModel(C.LOCAL_WORKERS, C.SERVICE_TIME, C.QUEUE_LIMIT)
@@ -151,6 +171,7 @@ async def run(args, probes=None, shadow=None, advisor=None, rf_decisions=None, e
             recovery_policy=args.recovery_policy,
             rule_cores=getattr(args, "rule_cpu_cores", None),
             rule_memory=getattr(args, "rule_ram_mb", None),
+            enforce_overload_floor=getattr(args, "overload_floor", False),
         )
         if rf_decisions is None:
             rf_decisions = []
@@ -220,6 +241,7 @@ async def run(args, probes=None, shadow=None, advisor=None, rf_decisions=None, e
         qos_monitor.record(finished, route, status, rtt_ms)
 
     async def monitor():
+        nonlocal switch_penalty_until
         last_time = loop.time()
         last_cpu = process_cpu_seconds(args.mn_pid) if args.mn_pid else 0.0
         tick = 0
@@ -448,6 +470,10 @@ def main():
                         help="Ablation for mapek: disable minimum dwell before downgrade")
     parser.add_argument("--switch-penalty-ms", type=float, default=0.0,
                         help="Optional stabilization delay (ms) added for 1s after a level switch")
+    parser.add_argument("--overload-floor", action="store_true",
+                        help="In mapek-ml, prevent RF from choosing a level below the overload trigger")
+    parser.add_argument("--tag", default=None,
+                        help="Optional suffix added to the <backend>_seed<N> output folder")
     parser.add_argument(
         "--recovery-policy", choices=("original", "rule"), default="original",
         help="Keep Stage 8 decisions or require rule-approved recovery",
@@ -470,6 +496,8 @@ def main():
         parser.error("--rule-ram-mb must be finite and positive")
     if (args.no_window or args.no_hysteresis or args.no_dwell) and args.mode != "mapek":
         parser.error("--no-window, --no-hysteresis, and --no-dwell require --mode mapek")
+    if args.overload_floor and args.mode != "mapek-ml":
+        parser.error("--overload-floor requires --mode mapek-ml")
     if args.mode in ("mapek-qos", "mapek-ml"):
         if args.backend != "om2m" or not args.probe:
             parser.error("QoS control requires OM2M and --probe")
@@ -584,7 +612,16 @@ def main():
     finally:
         loop.close()
 
-    folder = Path(args.out) / f"{args.backend}_seed{args.seed}" / args.mode
+    subdir = run_subdir_name(
+        args.backend,
+        args.seed,
+        no_window=args.no_window,
+        no_hysteresis=args.no_hysteresis,
+        no_dwell=args.no_dwell,
+        switch_penalty_ms=args.switch_penalty_ms,
+        tag=args.tag,
+    )
+    folder = Path(args.out) / subdir / args.mode
     folder.mkdir(parents=True, exist_ok=True)
     local_pool_workers, cloud_pool_workers = _pool_allocation(
         args.pool_mode, args.pool_workers
@@ -604,6 +641,7 @@ def main():
         "rule_cpu_cores": args.rule_cpu_cores,
         "rule_ram_mb": args.rule_ram_mb,
         "switch_penalty_ms": args.switch_penalty_ms,
+        "overload_floor": args.overload_floor if args.mode == "mapek-ml" else None,
         "use_window": not args.no_window,
         "use_hysteresis": not args.no_hysteresis,
         "use_dwell": not args.no_dwell,
@@ -640,14 +678,6 @@ def main():
                 for row in shadow.rows
             ],
         )
-    if not math.isfinite(args.switch_penalty_ms) or args.switch_penalty_ms < 0:
-        parser.error("--switch-penalty-ms must be finite and non-negative")
-    if args.rule_cpu_cores is not None and args.rule_cpu_cores <= 0:
-        parser.error("--rule-cpu-cores must be positive")
-    if args.rule_ram_mb is not None and (not math.isfinite(args.rule_ram_mb) or args.rule_ram_mb <= 0):
-        parser.error("--rule-ram-mb must be finite and positive")
-    if (args.no_window or args.no_hysteresis or args.no_dwell) and args.mode != "mapek":
-        parser.error("--no-window, --no-hysteresis, and --no-dwell require --mode mapek")
     if args.mode in ("mapek-qos", "mapek-ml"):
         filename = (
             "rf_decisions.csv" if advisor is not None
