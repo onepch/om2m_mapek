@@ -19,6 +19,7 @@ CONSISTENCY_KEYS = (
     "backend",
     "pool_mode",
     "pool_workers",
+    "mni",
     "request_timeout_s",
     "probe_timeout_s",
     "sample_interval_s",

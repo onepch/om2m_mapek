@@ -640,6 +640,7 @@ def main():
         "probe_timeout_s": args.probe_timeout,
         "pool_mode": args.pool_mode,
         "pool_workers": args.pool_workers,
+        "mni": C.MNI if args.backend == "om2m" else None,
         "local_pool_workers": local_pool_workers if args.backend == "om2m" else None,
         "cloud_pool_workers": cloud_pool_workers if args.backend == "om2m" else None,
         "qos_normal_rtt_ms": args.qos_normal_rtt_ms,
