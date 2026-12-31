@@ -222,7 +222,7 @@ OM2M experiments combine a simulated capacity model with real HTTP writes. They 
 
 ## 👥 Authors
 
-Group 4 — [yunhsuan0510](https://github.com/yunhsuan0510) and [onepch](https://github.com/onepch)
+Group 4 — [y林昀萱](https://github.com/yunhsuan0510) and [何佩臻](https://github.com/onepch)
 
 ---
 
