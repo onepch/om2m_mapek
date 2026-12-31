@@ -432,6 +432,7 @@ def main():
         "probe_timeout_s": args.probe_timeout,
         "pool_mode": args.pool_mode,
         "pool_workers": args.pool_workers,
+        "mni": C.MNI,
         "recovery_policy": args.recovery_policy,
         "qos_normal_rtt_ms": args.qos_normal_rtt_ms,
         "qos_critical_rtt_ms": args.qos_critical_rtt_ms,

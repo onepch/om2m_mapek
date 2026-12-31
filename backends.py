@@ -8,6 +8,8 @@ from concurrent.futures import ThreadPoolExecutor
 import xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape
 
+import config as C
+
 NS = 'xmlns:m2m="http://www.onem2m.org/xml/protocols"'
 
 
@@ -125,11 +127,20 @@ class OM2MClient:
         ]
         for name in ("low", "high"):
             steps.append((f"{self.root}/LOADTEST", 3,
-                          f'<m2m:cnt {NS} rn="{name}"><mni>1000</mni></m2m:cnt>'))
+                          f'<m2m:cnt {NS} rn="{name}"><mni>{C.MNI}</mni></m2m:cnt>'))
         for url, ty, body in steps:
             status = self._post(url, ty, body)
             if status not in (201, 409):
                 raise RuntimeError(f"建立資源失敗 HTTP {status}: {url}")
+
+        for name in ("low", "high"):
+            url = f"{self.root}/LOADTEST/{name}?rcn=1"
+            status, body = self._get_xml(url)
+            if status != 200:
+                raise RuntimeError(f"Cannot verify mni at {url}: HTTP {status}")
+            actual = ET.fromstring(body).findtext("{*}mni", "").strip()
+            if actual != str(C.MNI):
+                raise RuntimeError(f"{url}: expected mni={C.MNI}, got {actual!r}")
 
     async def write_detail(self, priority, value, trace=None):
         body = (f"<m2m:cin {NS}><cnf>text/plain:0</cnf>"

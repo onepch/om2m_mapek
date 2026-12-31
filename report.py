@@ -19,6 +19,7 @@ CONSISTENCY_KEYS = (
     "backend",
     "pool_mode",
     "pool_workers",
+    "mni",
     "request_timeout_s",
     "probe_timeout_s",
     "sample_interval_s",
@@ -128,6 +129,21 @@ def align_requests_to_samples(requests, samples, default_interval=C.SAMPLE_INTER
     return ordered_samples, bins, intervals, out_of_range
 
 
+QOS_MODES = ("mapek-qos", "mapek-ml")
+
+
+def _applies_to_mode(key, mode):
+    # Older baseline runs recorded unused CLI defaults for QoS controls.
+    if key in ("recovery_policy", "qos_normal_rtt_ms", "qos_critical_rtt_ms",
+               "rule_cpu_cores", "rule_ram_mb", "rf_cpu_cores"):
+        return mode in QOS_MODES
+    if key in ("overload_floor", "model_sha256"):
+        return mode == "mapek-ml"
+    if key in ("use_window", "use_hysteresis", "use_dwell"):
+        return mode == "mapek"
+    return True
+
+
 def verify_mode_consistency(mode_dirs, data=None):
     """抽查同輪各模式的 run_config.json 與請求筆數，確認沒有混用不同設定。"""
     warnings = []
@@ -141,17 +157,7 @@ def verify_mode_consistency(mode_dirs, data=None):
             continue
         for key in CONSISTENCY_KEYS:
             val = cfg.get(key)
-            if val is None and key in (
-                "recovery_policy", "qos_normal_rtt_ms", "qos_critical_rtt_ms",
-                "rule_cpu_cores", "rule_ram_mb", "rf_cpu_cores", "model_sha256",
-                "overload_floor",
-            ) and mode not in ("mapek-qos", "mapek-ml"):
-                continue
-            if key == "overload_floor" and mode != "mapek-ml":
-                continue
-            if key in ("use_window", "use_hysteresis", "use_dwell") and mode != "mapek":
-                continue
-            if key == "model_sha256" and mode != "mapek-ml":
+            if not _applies_to_mode(key, mode):
                 continue
             if key not in seen:
                 seen[key] = (val, mode)
@@ -171,6 +177,7 @@ def verify_mode_consistency(mode_dirs, data=None):
         warnings.append(f"各模式請求筆數不一致 ({detail})")
 
     ref_cfg = next((c for c in configs.values() if c), {})
+    qos_cfg = next((configs[m] for m in QOS_MODES if configs.get(m)), {})
     parts = []
     if ref_cfg.get("seed") is not None:
         parts.append(f"seed={ref_cfg['seed']}")
@@ -180,12 +187,16 @@ def verify_mode_consistency(mode_dirs, data=None):
         parts.append(f"pool={ref_cfg['pool_mode']}({ref_cfg.get('pool_workers', 64)})")
     if ref_cfg.get("request_timeout_s") is not None:
         parts.append(f"timeout={ref_cfg['request_timeout_s']}s")
-    if ref_cfg.get("rf_cpu_cores") is not None:
-        parts.append(f"cores={ref_cfg['rf_cpu_cores']}")
+    if qos_cfg.get("rf_cpu_cores") is not None:
+        parts.append(f"cores={qos_cfg['rf_cpu_cores']}")
     if ref_cfg.get("mn_ram_mb") is not None:
         parts.append(f"ram={ref_cfg['mn_ram_mb']}MB")
-    if ref_cfg.get("recovery_policy"):
-        parts.append(f"recovery={ref_cfg['recovery_policy']}")
+    normal = qos_cfg.get("qos_normal_rtt_ms")
+    critical = qos_cfg.get("qos_critical_rtt_ms")
+    if normal is not None and critical is not None:
+        parts.append(f"QoS RTT 門檻={normal}/{critical} ms")
+    if qos_cfg.get("recovery_policy"):
+        parts.append(f"recovery={qos_cfg['recovery_policy']}")
     summary = "｜".join(parts) if parts else "無 run_config.json"
     if warnings:
         summary += f"｜警告 {len(warnings)} 項"
@@ -927,17 +938,7 @@ def check_batch_consistency(seed_results):
                 if key == "seed":
                     continue
                 val = cfg.get(key)
-                if val is None and key in (
-                    "recovery_policy", "qos_normal_rtt_ms", "qos_critical_rtt_ms",
-                    "rule_cpu_cores", "rule_ram_mb", "rf_cpu_cores", "model_sha256",
-                    "overload_floor",
-                ) and mode not in ("mapek-qos", "mapek-ml"):
-                    continue
-                if key == "overload_floor" and mode != "mapek-ml":
-                    continue
-                if key in ("use_window", "use_hysteresis", "use_dwell") and mode != "mapek":
-                    continue
-                if key == "model_sha256" and mode != "mapek-ml":
+                if not _applies_to_mode(key, mode):
                     continue
                 if key not in seen:
                     seen[key] = (val, f"{seed_label}/{mode}")

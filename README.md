@@ -48,7 +48,7 @@ bash docker/run.sh --check
 bash docker/run.sh mapek-qos --seed 1
 ```
 
-For `mapek-ml` or `pair`, sign in to [Hugging Face](https://huggingface.co/Youness35271/QoSModel), download `random_forest_model.joblib` manually and save it as `models/random_forest_model.joblib`. Follow the [model verification instructions](models/README.md). The launcher checks the SHA-256 digest before starting the experiment. Loading a Joblib file can execute code, so use `--trust-model` only if you trust the source. Docker does not need your Hugging Face credentials.
+For `mapek-ml`, `pair`, or `trio`, sign in to [Hugging Face](https://huggingface.co/Youness35271/QoSModel), download `random_forest_model.joblib` manually and save it as `models/random_forest_model.joblib`. Follow the [model verification instructions](models/README.md). The launcher checks the SHA-256 digest before starting the experiment. Loading a Joblib file can execute code, so use `--trust-model` only if you trust the source. Docker does not need your Hugging Face credentials.
 
 ```bash
 # Compare rule-based and RF-assisted control
@@ -58,6 +58,23 @@ bash docker/run.sh pair --seed 1 --trust-model
 The first build needs internet access. Docker downloads [Eclipse OM2M 1.4.1](https://download.eclipse.org/om2m/releases/1.4.1/), verifies its SHA-256 digest and configures both CSEs in a cached build layer. If the Eclipse server is unavailable, place the original archive at `docker/eclipse-om2m-v1-4-1.zip` before building. Keep the archive out of Git. Docker uses its own installation and ignores the host's `OM2M_DIR`.
 
 The experiment container has only loopback networking and read-only model access. Each mode starts IN-CSE before MN-CSE and resets only the container's private test databases. Results and logs remain under `results/auto/` on the host. For a consistent resource reference, pass the same `--cores` and `--ram-mb` values across runs.
+
+### Reproduce the reported comparison
+
+Run all three modes with the model prepared above. The original runs used 8 logical CPUs and 11,901 MiB as normalization references. These flags do not allocate Docker resources.
+
+```bash
+bash docker/run.sh trio --seeds 10 11 12 --order rotate \
+  --cores 8 --ram-mb 11901 --warmup 10 \
+  --request-timeout 5 --probe-timeout 0.3 \
+  --pool-mode split --pool-workers 64 \
+  --qos-normal-rtt-ms 2000 --qos-critical-rtt-ms 4000 \
+  --recovery-policy rule --trust-model
+```
+
+For the sensitivity run, change only the two RTT thresholds to 500 and 1500 ms. Keep the HTTP timeout at 5 seconds. Compare the batches separately.
+
+Each container retains up to 10,000 content instances (`MNI` in `config.py`). Before sending traffic, the runner checks the high and low containers on both CSEs. A mismatch stops the run without changing existing limits.
 
 ### Local setup without Docker
 
@@ -205,7 +222,7 @@ OM2M experiments combine a simulated capacity model with real HTTP writes. They 
 
 ## 👥 Authors
 
-Group 4 — [yunhsuan0510](https://github.com/yunhsuan0510) and [onepch](https://github.com/onepch)
+Group 4 — [林昀萱](https://github.com/yunhsuan0510) and [何佩臻](https://github.com/onepch)
 
 ---
 
