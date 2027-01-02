@@ -16,6 +16,7 @@ A MAPE-K-based traffic offloading system for Eclipse OM2M. When the local MN-CSE
 ├── core/                   # Internal experiment implementation
 │   ├── __init__.py
 │   ├── config.py           # Experiment configuration
+│   ├── experiment_options.py # CLI options, validation and run naming
 │   ├── workload.py         # Workload generation
 │   ├── backends.py         # Simulation and OM2M backends
 │   ├── monitor.py          # QoS and resource monitoring
@@ -27,7 +28,8 @@ A MAPE-K-based traffic offloading system for Eclipse OM2M. When the local MN-CSE
 ├── reporting/              # Shared metrics and batch aggregation
 │   ├── __init__.py
 │   ├── metrics.py          # Data loading, consistency checks and metrics
-│   └── batch.py            # Multi-seed summaries
+│   ├── batch.py            # Multi-seed summaries
+│   └── results.py          # Per-run CSV and JSON output
 ├── templates/              # Dashboard and diagnostics HTML templates
 ├── docker/                 # Container startup scripts
 ├── docs/                   # Architecture documentation

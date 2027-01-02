@@ -1,24 +1,25 @@
 """執行一次實驗。預設是純模擬（虛擬時間，結果與主機性能無關）。"""
-import argparse
 import asyncio
-import csv
-import json
-import sys
-import os
-from pathlib import Path
+import time
+from concurrent.futures import ThreadPoolExecutor
+from time import perf_counter
 
 from core import config as C
 from core.backends import CapacityModel, OM2MClient
 from core.controller import Controller
+from core.experiment_options import (
+    parse_args,
+    pool_allocation as _pool_allocation,
+    positive_seconds,
+    run_subdir_name,
+)
+from core.monitor import QoSMonitor, process_cpu_seconds, process_ram_mb
 from core.qos_controller import QoSController
-from core.workload import build_schedule, total_duration
-import time
-from concurrent.futures import ThreadPoolExecutor
-from time import perf_counter
-from core.monitor import QoSMonitor, process_ram_mb
-import math
-from shadow.online_shadow import OnlineShadow, SHADOW_FIELDS
 from core.rf_advisor import RFAdvisor
+from core.workload import build_schedule, total_duration
+from reporting.results import save_results, write_csv
+from shadow.online_shadow import OnlineShadow
+
 
 class VirtualClockLoop(asyncio.SelectorEventLoop):
     """虛擬時鐘：需要等待時直接把時間往前撥。
@@ -42,11 +43,6 @@ class VirtualClockLoop(asyncio.SelectorEventLoop):
     def time(self):
         return self._virtual_now
 
-
-def process_cpu_seconds(pid):
-    """讀 /proc 取得行程累計 CPU 秒數（僅 Linux / WSL）。"""
-    fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
-    return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
 
 async def collect_probes(client, controller, start, probes):
     """Collect independent MN-CSE probe measurements."""
@@ -86,13 +82,6 @@ def deadline_status(raw_status, elapsed_s, timeout_s):
     return "timeout" if elapsed_s > timeout_s else raw_status
 
 
-def _pool_allocation(pool_mode, pool_workers):
-    if pool_mode == "split":
-        local_workers = pool_workers // 2
-        return local_workers, pool_workers - local_workers
-    return pool_workers, pool_workers
-
-
 def _extract_http_trace(trace, raw_status, status, now_pc):
     if "http_status" in trace:
         queue_ms = round(trace.get("queue_ms", 0.0), 2)
@@ -114,29 +103,6 @@ def _extract_http_trace(trace, raw_status, status, now_pc):
     if status == "timeout":
         return "", "", "", f"{trace.get('stage', 'unknown')}_timeout"
     return "", "", "", raw_status
-
-
-def run_subdir_name(backend, seed, *, no_window=False, no_hysteresis=False,
-                    no_dwell=False, switch_penalty_ms=0.0,
-                    overload_floor=False, tag=None):
-    """Build run directory name so ablation/penalty variants do not overwrite baseline runs."""
-    parts = [f"{backend}_seed{seed}"]
-    if no_window:
-        parts.append("nowin")
-    if no_hysteresis:
-        parts.append("nohyst")
-    if no_dwell:
-        parts.append("nodwell")
-    if switch_penalty_ms > 0:
-        sp_txt = f"{switch_penalty_ms:g}".replace(".", "p")
-        parts.append(f"sp{sp_txt}ms")
-    if overload_floor:
-        parts.append("floor")
-    if tag:
-        cleaned = "".join(ch if ch.isalnum() or ch in ("-", "_") else "-" for ch in str(tag)).strip("-_")
-        if cleaned:
-            parts.append(cleaned)
-    return "_".join(parts)
 
 
 async def run(args, probes=None, shadow=None, advisor=None, rf_decisions=None, evidence=None):
@@ -406,174 +372,8 @@ async def run(args, probes=None, shadow=None, advisor=None, rf_decisions=None, e
             executor.shutdown(wait=False)
 
 
-def write_csv(path, header, rows):
-    with open(path, "w", newline="", encoding="utf-8") as file:
-        writer = csv.writer(file)
-        writer.writerow(header)
-        writer.writerows(rows)
-
-
-def positive_seconds(value):
-    number = float(value)
-    if not math.isfinite(number) or number <= 0:
-        raise argparse.ArgumentTypeError("Expected finite positive seconds")
-    return number
-
-
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--mode", choices=["baseline", "naive", "mapek", "mapek-qos", "mapek-ml"], required=True)
-    parser.add_argument("--backend", choices=["sim", "om2m"], default="sim")
-    parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--out", default="results")
-    parser.add_argument("--request-timeout", type=positive_seconds,
-                        default=C.CLIENT_TIMEOUT,
-                        help="End-to-end request deadline in seconds")
-    parser.add_argument("--probe-timeout", type=positive_seconds,
-                        default=C.CLIENT_TIMEOUT,
-                        help="Independent GET probe deadline in seconds")
-    parser.add_argument("--pool-mode", choices=("shared", "split"), default="shared",
-                        help="Share one POST executor across MN/IN or split equally")
-    parser.add_argument("--pool-workers", type=int, default=64,
-                        help="Total POST executor workers across MN and IN")
-    parser.add_argument("--progress", action="store_true",
-                        help="Print experiment progress every 10 seconds")
-    parser.add_argument("--mn-url", default="http://127.0.0.1:8282")
-    parser.add_argument("--mn-id", default="mn-cse")
-    parser.add_argument("--mn-name", default="mn-name")
-    parser.add_argument("--in-url", default="http://127.0.0.1:8080")
-    parser.add_argument("--in-id", default="in-cse")
-    parser.add_argument("--in-name", default="in-name")
-    parser.add_argument("--mn-pid", type=int, help="MN-CSE 的 Java PID（記錄真實 CPU）")
-    parser.add_argument(
-        "--mn-ram-mb",
-        type=float,
-        default=None,
-        help="MN-CSE memory reference capacity in MiB"
-    )
-    parser.add_argument("--probe", action="store_true", help="Enable active MN-CSE probing",)
-    parser.add_argument("--shadow-model", default=None)
-    parser.add_argument("--shadow-cpu-cores", type=int)
-    parser.add_argument("--shadow-score", type=float)
-    parser.add_argument("--trust-model", action="store_true")
-    parser.add_argument("--rf-model")
-    parser.add_argument("--rf-cpu-cores", "--qos-cpu-cores",
-                        dest="rf_cpu_cores", type=int)
-    parser.add_argument("--rule-cpu-cores", type=int, default=None,
-                        help="Optional CPU core quota used only by QoS rules (keeps RF features unchanged)")
-    parser.add_argument("--rule-ram-mb", type=float, default=None,
-                        help="Optional RAM MiB quota used only by QoS rules (keeps RF features unchanged)")
-    parser.add_argument("--qos-normal-rtt-ms", type=float, default=C.QOS_NORMAL_RTT_MS)
-    parser.add_argument("--qos-critical-rtt-ms", type=float, default=C.QOS_CRITICAL_RTT_MS)
-    parser.add_argument("--no-window", action="store_true",
-                        help="Ablation for mapek: disable multi-poll voting window")
-    parser.add_argument("--no-hysteresis", action="store_true",
-                        help="Ablation for mapek: disable hysteresis band")
-    parser.add_argument("--no-dwell", action="store_true",
-                        help="Ablation for mapek: disable minimum dwell before downgrade")
-    parser.add_argument("--switch-penalty-ms", type=float, default=0.0,
-                        help="Optional stabilization delay (ms) added for 1s after a level switch")
-    parser.add_argument("--overload-floor", action="store_true",
-                        help="In mapek-ml, prevent RF from choosing a level below the overload trigger")
-    parser.add_argument("--tag", default=None,
-                        help="Optional suffix added to the <backend>_seed<N> output folder")
-    parser.add_argument("--subdir", default=None,
-                        help=argparse.SUPPRESS)
-    parser.add_argument(
-        "--recovery-policy", choices=("original", "rule"), default="original",
-        help="Keep Stage 8 decisions or require rule-approved recovery",
-    )
-    parser.add_argument("--rf-symptom", type=int, choices=[0, 1, 2])
-    parser.add_argument("--rf-score", type=float)
-    args = parser.parse_args()
-    if args.pool_workers <= 0:
-        parser.error("--pool-workers must be positive")
-    if args.pool_mode == "split" and args.pool_workers < 2:
-        parser.error("--pool-mode split requires at least 2 --pool-workers")
-    if (args.recovery_policy == "rule"
-            and args.mode not in ("mapek-qos", "mapek-ml")):
-        parser.error("--recovery-policy rule requires mapek-qos or mapek-ml")
-    if not math.isfinite(args.switch_penalty_ms) or args.switch_penalty_ms < 0:
-        parser.error("--switch-penalty-ms must be finite and non-negative")
-    if args.rule_cpu_cores is not None and args.rule_cpu_cores <= 0:
-        parser.error("--rule-cpu-cores must be positive")
-    if args.rule_ram_mb is not None and (not math.isfinite(args.rule_ram_mb) or args.rule_ram_mb <= 0):
-        parser.error("--rule-ram-mb must be finite and positive")
-    if (args.no_window or args.no_hysteresis or args.no_dwell) and args.mode != "mapek":
-        parser.error("--no-window, --no-hysteresis, and --no-dwell require --mode mapek")
-    if args.overload_floor and args.mode != "mapek-ml":
-        parser.error("--overload-floor requires --mode mapek-ml")
-    if args.mode in ("mapek-qos", "mapek-ml"):
-        if args.backend != "om2m" or not args.probe:
-            parser.error("QoS control requires OM2M and --probe")
-
-        required = {
-            "--mn-pid": args.mn_pid,
-            "--mn-ram-mb": args.mn_ram_mb,
-            "--qos-cpu-cores": args.rf_cpu_cores,
-        }
-        if args.mode == "mapek-ml":
-            required.update({
-                "--rf-model": args.rf_model,
-                "--rf-symptom": args.rf_symptom,
-                "--rf-score": args.rf_score,
-            })
-        missing = [
-            name for name, value in required.items()
-            if value is None or value == ""
-        ]
-        if missing:
-            parser.error("QoS control requires: " + ", ".join(missing))
-
-        if (
-            args.mn_pid <= 0 or args.rf_cpu_cores <= 0
-            or args.mn_ram_mb <= 0
-            or not math.isfinite(args.mn_ram_mb)
-            or not math.isfinite(args.qos_normal_rtt_ms)
-            or not math.isfinite(args.qos_critical_rtt_ms)
-            or not 0 < args.qos_normal_rtt_ms < args.qos_critical_rtt_ms
-        ):
-            parser.error("Invalid QoS control parameters")
-
-        if args.request_timeout * 1000 <= args.qos_critical_rtt_ms:
-            print(
-                "Warning: request deadline is not above the critical RTT "
-                "threshold; successful RTT cannot reach it.",
-                file=sys.stderr,
-            )
-        if args.mode == "mapek-ml" and not math.isfinite(args.rf_score):
-            parser.error("ML control requires a finite score")
-        if args.shadow_model:
-            parser.error("Disable shadow mode during QoS control")
-
-    if args.mode != "mapek-ml" and (
-        args.rf_model or args.rf_symptom is not None
-        or args.rf_score is not None
-    ):
-        parser.error("RF model, symptom and score require --mode mapek-ml")
-
-    if args.shadow_model:
-        if args.backend != "om2m":
-            parser.error("Shadow mode requires OM2M")
-        if not args.mn_pid:
-            parser.error("Shadow mode requires --mn-pid")
-        if not args.mn_ram_mb or args.mn_ram_mb <= 0:
-            parser.error("Shadow mode requires --mn-ram-mb")
-        if not math.isfinite(args.mn_ram_mb):
-            parser.error("Memory capacity must be finite")
-        if not args.shadow_cpu_cores or args.shadow_cpu_cores <= 0:
-            parser.error("Shadow mode requires CPU capacity")
-        if (
-            args.shadow_score is None
-            or not math.isfinite(args.shadow_score)):
-            parser.error("Shadow mode requires a finite score")
-    if args.probe and args.backend != "om2m":
-        parser.error("--probe requires --backend om2m")
-    if args.mn_ram_mb is not None and args.mn_ram_mb <= 0:
-        parser.error("--mn-ram-mb must be positive")
-
-    if args.backend == "sim" and args.mn_pid:
-        parser.error("--mn-pid requires --backend om2m")
+def main(argv=None):
+    args = parse_args(argv)
 
     shadow = None
     if args.shadow_model:
@@ -617,103 +417,9 @@ def main():
     finally:
         loop.close()
 
-    subdir = args.subdir or run_subdir_name(
-        args.backend,
-        args.seed,
-        no_window=args.no_window,
-        no_hysteresis=args.no_hysteresis,
-        no_dwell=args.no_dwell,
-        switch_penalty_ms=args.switch_penalty_ms,
-        overload_floor=args.overload_floor,
-        tag=args.tag,
+    folder = save_results(
+        args, requests, samples, probes, shadow, advisor, rf_decisions, evidence
     )
-    folder = Path(args.out) / subdir / args.mode
-    folder.mkdir(parents=True, exist_ok=True)
-    local_pool_workers, cloud_pool_workers = _pool_allocation(
-        args.pool_mode, args.pool_workers
-    )
-    metadata = {
-        "mode": args.mode, "backend": args.backend, "seed": args.seed,
-        "request_timeout_s": args.request_timeout,
-        "deadline_metric": "client_elapsed_unrounded",
-        "recovery_policy": args.recovery_policy,
-        "probe_timeout_s": args.probe_timeout,
-        "pool_mode": args.pool_mode,
-        "pool_workers": args.pool_workers,
-        "mni": C.MNI if args.backend == "om2m" else None,
-        "local_pool_workers": local_pool_workers if args.backend == "om2m" else None,
-        "cloud_pool_workers": cloud_pool_workers if args.backend == "om2m" else None,
-        "qos_normal_rtt_ms": args.qos_normal_rtt_ms,
-        "qos_critical_rtt_ms": args.qos_critical_rtt_ms,
-        "rule_cpu_cores": args.rule_cpu_cores,
-        "rule_ram_mb": args.rule_ram_mb,
-        "switch_penalty_ms": args.switch_penalty_ms,
-        "overload_floor": args.overload_floor if args.mode == "mapek-ml" else None,
-        "use_window": not args.no_window,
-        "use_hysteresis": not args.no_hysteresis,
-        "use_dwell": not args.no_dwell,
-        "sample_interval_s": C.SAMPLE_INTERVAL,
-        "rf_cpu_cores": args.rf_cpu_cores,
-        "mn_ram_mb": args.mn_ram_mb,
-        "rf_symptom": args.rf_symptom, "rf_score": args.rf_score,
-    }
-    (folder / "run_config.json").write_text(
-        json.dumps(metadata, indent=2) + "\n", encoding="utf-8"
-    )
-    write_csv(folder / "requests.csv",
-              ["t", "phase", "priority", "route", "level", "status", "rtt_ms",
-               "raw_status", "queue_ms", "http_ms", "http_status",
-               "detail_reason"],
-              sorted(requests))
-    write_csv(folder / "samples.csv",
-              ["t", "level", "rho_total", "rho_high", "local_queue",
-               "local_cpu_pct", "cloud_cpu_pct", "mn_real_cpu_pct",
-               "timestamp", "mn_real_ram_mb", "mn_real_ram_pct",
-               "local_completed", "local_successful", "local_rtt_ms",
-               "local_success_rate_pct", "local_throughput_rps"], samples)
-    if probes is not None:
-        write_csv(
-            folder / "probes.csv",
-            [ "t_start", "t_end", "level", "status", "http_status", "elapsed_ms",],
-            probes,)
-    if shadow is not None:
-        write_csv(
-            folder / "shadow.csv",
-            SHADOW_FIELDS,
-            [
-                [row.get(field, "") for field in SHADOW_FIELDS]
-                for row in shadow.rows
-            ],
-        )
-    if args.mode in ("mapek-qos", "mapek-ml"):
-        filename = (
-            "rf_decisions.csv" if advisor is not None
-            else "control_decisions.csv"
-        )
-        write_csv(
-            folder / filename,
-            ["t", "decision_time", "previous_level", "symptom_encoded",
-             "performance_score", "status", "reason", "rf_prediction",
-             "inference_ms", "level", "rule_class", "trigger_reason",
-             "decision_source", "window_samples", "planned_level",
-             "cloud_probe_status", "cloud_probe_ms", "mn_probe_ok",
-             "decision_ms"],
-            rf_decisions,
-        )
-    if evidence:
-        ev_payload = {
-            "mode": args.mode,
-            "seed": args.seed,
-            "http_201_counts": {
-                "local": sum(1 for r in requests if r[3] == "local" and r[10] == 201),
-                "cloud": sum(1 for r in requests if r[3] == "cloud" and r[10] == 201),
-            },
-            "cse_snapshots": evidence,
-        }
-        (folder / "om2m_evidence.json").write_text(
-            json.dumps(ev_payload, indent=2, ensure_ascii=False) + "\n",
-            encoding="utf-8",
-        )
     print(f"完成：{len(requests)} 筆請求 → {folder}")
 
 

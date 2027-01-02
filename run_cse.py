@@ -15,7 +15,7 @@ import time
 from contextlib import contextmanager, suppress
 
 from core import config as C
-from run_experiment import run_subdir_name
+from core.experiment_options import run_subdir_name
 
 ROOT = Path(__file__).resolve().parent
 RELEASE = "eclipse-om2m-v1-4-1"

@@ -1,7 +1,14 @@
 """Collect runtime QoS metrics for MAPE-K and ML."""
 
 from collections import deque
+import os
 from pathlib import Path
+
+
+def process_cpu_seconds(pid):
+    """讀 /proc 取得行程累計 CPU 秒數（僅 Linux / WSL）。"""
+    fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+    return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
 
 
 def process_ram_mb(pid):
