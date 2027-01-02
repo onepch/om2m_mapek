@@ -34,6 +34,26 @@ DEC_HDR = [
 
 
 class ReportMetricsTest(unittest.TestCase):
+    def test_shared_metrics_preserve_empty_defaults(self):
+        self.assertEqual(report.mean([]), 0.0)
+        self.assertTrue(math.isnan(report.p95([])))
+        self.assertIsNone(report.mean([], empty=None))
+        self.assertIsNone(report.p95([], empty=None))
+        values = [30.0, 0.0, 10.0, 20.0]
+        self.assertEqual(report.mean(values, empty=None), 15.0)
+        self.assertEqual(report.p95(values, empty=None), 20.0)
+
+    def test_csv_read_missing_file_is_opt_in(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "missing.csv"
+            with self.assertRaises(FileNotFoundError):
+                report.read(path)
+            self.assertEqual(report.read(path, missing_ok=True), [])
+            _write_csv(path, ["value"], [[0], [10]])
+            self.assertEqual(report.read(path, missing_ok=True), [
+                {"value": "0"}, {"value": "10"},
+            ])
+
     def test_p95_reduction_and_zero_ok_na(self):
         data = {
             "baseline": (

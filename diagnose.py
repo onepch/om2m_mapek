@@ -1,37 +1,24 @@
 """Diagnose HTTP bottlenecks (01) and RF feature/decision behavior (02)."""
 import argparse
 from collections import Counter
-import csv
 from datetime import datetime, timezone
 import json
 from pathlib import Path
 
 from core.feature_adapter import RF_FEATURES, build_features, prepare_metrics
-from reporting.metrics import MODES
+from reporting.metrics import (
+    MODES, load_decisions, load_run_config, mean, p95, read,
+)
 
 
-def _read_csv(path):
-    if not path.is_file():
-        return []
-    with path.open(encoding="utf-8") as file:
-        return list(csv.DictReader(file))
+def _numeric_values(rows, field):
+    return [float(row[field]) for row in rows if row.get(field)]
 
 
-def _p95(values):
-    if not values:
-        return None
-    ordered = sorted(values)
-    return ordered[int(0.95 * (len(ordered) - 1))]
-
-
-def _mean(values):
-    return sum(values) / len(values) if values else None
-
-
-def _fmt_ms(values):
-    if not values:
+def _fmt_ms(average, tail):
+    if average is None:
         return "N/A"
-    return f"avg={sum(values)/len(values):.1f}ms p95={_p95(values):.1f}ms"
+    return f"avg={average:.1f}ms p95={tail:.1f}ms"
 
 
 def _classify_request(row):
@@ -54,7 +41,7 @@ def _classify_request(row):
 
 def summarize_http(run_dir):
     """Summarize MN/IN HTTP queue time, HTTP duration, status codes, and reasons."""
-    requests = _read_csv(run_dir / "requests.csv")
+    requests = read(run_dir / "requests.csv", missing_ok=True)
     if not requests:
         return {"total": 0, "groups": [], "timeline": {}, "phases": [], "has_trace": False}
 
@@ -63,10 +50,11 @@ def summarize_http(run_dir):
         for r in requests
     )
     groups = []
-    phases = list(dict.fromkeys(r["phase"] for r in requests))
+    phase_rows = {}
+    for row in requests:
+        phase_rows.setdefault(row["phase"], []).append(row)
     phase_spans = []
-    for phase in phases:
-        p_rows = [r for r in requests if r["phase"] == phase]
+    for phase, p_rows in phase_rows.items():
         ts = [float(r["t"]) for r in p_rows]
         phase_spans.append({"name": phase, "start": min(ts), "end": max(ts)})
 
@@ -79,9 +67,9 @@ def summarize_http(run_dir):
             reason_counts = Counter(r.get("detail_reason", "") for r in rows if r.get("detail_reason"))
             bucket_counts = Counter(_classify_request(r) for r in rows)
             http_codes = Counter(r.get("http_status", "") for r in rows if r.get("http_status"))
-            queue_vals = [float(r["queue_ms"]) for r in rows if r.get("queue_ms")]
-            http_vals = [float(r["http_ms"]) for r in rows if r.get("http_ms")]
-            rtt_ok = [float(r["rtt_ms"]) for r in rows if r["status"] == "ok" and r.get("rtt_ms")]
+            queue_vals = _numeric_values(rows, "queue_ms")
+            http_vals = _numeric_values(rows, "http_ms")
+            rtt_ok = _numeric_values([r for r in rows if r["status"] == "ok"], "rtt_ms")
             groups.append({
                 "phase": phase,
                 "route": route,
@@ -95,12 +83,12 @@ def summarize_http(run_dir):
                 "queue_vals": queue_vals,
                 "http_vals": http_vals,
                 "rtt_ok": rtt_ok,
-                "queue_avg": _mean(queue_vals),
-                "queue_p95": _p95(queue_vals),
-                "http_avg": _mean(http_vals),
-                "http_p95": _p95(http_vals),
-                "rtt_avg": _mean(rtt_ok),
-                "rtt_p95": _p95(rtt_ok),
+                "queue_avg": mean(queue_vals, empty=None),
+                "queue_p95": p95(queue_vals, empty=None),
+                "http_avg": mean(http_vals, empty=None),
+                "http_p95": p95(http_vals, empty=None),
+                "rtt_avg": mean(rtt_ok, empty=None),
+                "rtt_p95": p95(rtt_ok, empty=None),
             })
 
     timeline = {}
@@ -115,9 +103,9 @@ def summarize_http(run_dir):
         for sec in sorted(buckets):
             rows = buckets[sec]
             cls = Counter(_classify_request(r) for r in rows)
-            q_vals = [float(r["queue_ms"]) for r in rows if r.get("queue_ms")]
-            h_vals = [float(r["http_ms"]) for r in rows if r.get("http_ms")]
-            r_vals = [float(r["rtt_ms"]) for r in rows if r.get("rtt_ms")]
+            q_vals = _numeric_values(rows, "queue_ms")
+            h_vals = _numeric_values(rows, "http_ms")
+            r_vals = _numeric_values(rows, "rtt_ms")
             series.append({
                 "sec": sec,
                 "total": len(rows),
@@ -127,9 +115,9 @@ def summarize_http(run_dir):
                 "http_deadline_timeout": cls.get("http_deadline_timeout", 0),
                 "http_error": cls.get("http_error", 0),
                 "capacity_rejected": cls.get("capacity_rejected", 0),
-                "queue_avg": _mean(q_vals),
-                "http_avg": _mean(h_vals),
-                "rtt_avg": _mean(r_vals),
+                "queue_avg": mean(q_vals, empty=None),
+                "http_avg": mean(h_vals, empty=None),
+                "rtt_avg": mean(r_vals, empty=None),
             })
         timeline[route] = series
 
@@ -208,13 +196,9 @@ def _inspect_tree_bounds(model, records):
 
 def inspect_rf_decisions(run_dir, model=None):
     """Match triggered decisions with reconstructed 12-feature RF inputs."""
-    cfg_path = run_dir / "run_config.json"
-    config = json.loads(cfg_path.read_text(encoding="utf-8")) if cfg_path.is_file() else {}
-    samples = {row["t"]: row for row in _read_csv(run_dir / "samples.csv")}
-    dec_path = run_dir / "rf_decisions.csv"
-    if not dec_path.is_file():
-        dec_path = run_dir / "control_decisions.csv"
-    decisions = _read_csv(dec_path)
+    config = load_run_config(run_dir)
+    samples = {row["t"]: row for row in read(run_dir / "samples.csv", missing_ok=True)}
+    decisions, _ = load_decisions(run_dir)
 
     cores = config.get("rf_cpu_cores")
     ram_mb = config.get("mn_ram_mb")
@@ -413,9 +397,9 @@ def _print_http_report(summary):
             print(f"    reasons={item['reasons']} http_codes={item['http_codes']}")
         if item["queue_vals"] or item["http_vals"]:
             print(
-                f"    queue=({_fmt_ms(item['queue_vals'])}) "
-                f"http=({_fmt_ms(item['http_vals'])}) "
-                f"ok_rtt=({_fmt_ms(item['rtt_ok'])})"
+                f"    queue=({_fmt_ms(item['queue_avg'], item['queue_p95'])}) "
+                f"http=({_fmt_ms(item['http_avg'], item['http_p95'])}) "
+                f"ok_rtt=({_fmt_ms(item['rtt_avg'], item['rtt_p95'])})"
             )
     for line in _http_verdicts(summary):
         print("  [Verdict]", line)

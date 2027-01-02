@@ -3,6 +3,7 @@ from bisect import bisect_left
 import csv
 import json
 import math
+from pathlib import Path
 
 from core import config as C
 
@@ -36,18 +37,23 @@ CONSISTENCY_KEYS = (
 QOS_MODES = ("mapek-qos", "mapek-ml")
 
 
-def read(path):
+def read(path, *, missing_ok=False):
+    """Read CSV rows; optionally treat a missing file as empty."""
+    if missing_ok and not Path(path).is_file():
+        return []
     with open(path, encoding="utf-8") as file:
         return list(csv.DictReader(file))
 
 
-def p95(values):
+def p95(values, *, empty=math.nan):
+    """Use the original percentile index and a caller-selected empty value."""
     values = sorted(values)
-    return values[int(0.95 * (len(values) - 1))] if values else math.nan
+    return values[int(0.95 * (len(values) - 1))] if values else empty
 
 
-def mean(values):
-    return sum(values) / len(values) if values else 0.0
+def mean(values, *, empty=0.0):
+    """Compute the arithmetic mean, preserving the caller's empty value."""
+    return sum(values) / len(values) if values else empty
 
 
 def summarize_counts(rows):

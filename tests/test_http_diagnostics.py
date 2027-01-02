@@ -162,7 +162,13 @@ class HttpDiagnosticsTest(unittest.IsolatedAsyncioTestCase):
             http_summary = summarize_http(run_dir)
             self.assertEqual(http_summary["total"], 1)
             self.assertTrue(http_summary["has_trace"])
-            self.assertEqual(http_summary["groups"][0]["reasons"], {"pool_queue_timeout": 1})
+            group = http_summary["groups"][0]
+            self.assertEqual(group["reasons"], {"pool_queue_timeout": 1})
+            self.assertEqual(group["queue_avg"], 4999.0)
+            self.assertEqual(group["http_p95"], 0.0)
+            self.assertIsNone(group["rtt_avg"])
+            self.assertIsNone(group["rtt_p95"])
+            self.assertEqual(http_summary["timeline"]["local"][0]["rtt_avg"], 5000.0)
             rf_report = inspect_rf_decisions(run_dir)
             self.assertEqual(rf_report["rf_pred_counts"], {"2": 1})
             self.assertEqual(rf_report["records"][0]["features"]["cpu"], 20.0)
@@ -172,6 +178,18 @@ class HttpDiagnosticsTest(unittest.IsolatedAsyncioTestCase):
             html_text = out_html.read_text(encoding="utf-8")
             self.assertIn("pool_queue_timeout", html_text)
             self.assertIn("mapek-ml", html_text)
+
+    def test_diagnose_accepts_missing_optional_files(self):
+        with TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            summary = summarize_http(run_dir)
+            self.assertEqual(summary, {
+                "total": 0, "groups": [], "timeline": {},
+                "phases": [], "has_trace": False,
+            })
+            report = inspect_rf_decisions(run_dir)
+            self.assertEqual(report["config"], {})
+            self.assertEqual(report["total_polls"], 0)
 
     def test_diagnose_discovers_modes_in_parent_folder(self):
         with TemporaryDirectory() as tmp:
