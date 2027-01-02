@@ -1,6 +1,6 @@
 """Provide RF recommendations for MAPE-K control."""
 
-from feature_adapter import prepare_metrics, build_features
+from core.feature_adapter import prepare_metrics, build_features
 
 
 class RFAdvisor:

@@ -14,7 +14,7 @@ from datetime import datetime
 import time
 from contextlib import contextmanager, suppress
 
-import config as C
+from core import config as C
 from run_experiment import run_subdir_name
 
 ROOT = Path(__file__).resolve().parent

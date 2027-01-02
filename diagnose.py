@@ -6,8 +6,8 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 
-from feature_adapter import RF_FEATURES, build_features, prepare_metrics
-from report import MODES
+from core.feature_adapter import RF_FEATURES, build_features, prepare_metrics
+from reporting.metrics import MODES
 
 
 def _read_csv(path):
@@ -535,7 +535,7 @@ def main():
 
     model = None
     if args.model:
-        from author_rf import AuthorRF
+        from core.author_rf import AuthorRF
         model = AuthorRF(args.model, trust_model=args.trust_model)
 
     payloads = []

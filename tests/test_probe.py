@@ -3,7 +3,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from backends import OM2MClient
+from core.backends import OM2MClient
 
 
 class ProbeTest(unittest.IsolatedAsyncioTestCase):
@@ -15,7 +15,7 @@ class ProbeTest(unittest.IsolatedAsyncioTestCase):
             1.5,
         )
 
-    @patch("backends.urllib.request.urlopen")
+    @patch("core.backends.urllib.request.urlopen")
     async def test_successful_probe(self, urlopen):
         response = urlopen.return_value.__enter__.return_value
         response.status = 200
@@ -32,7 +32,7 @@ class ProbeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request.get_method(), "GET")
         self.assertEqual(request.full_url, self.client.root)
 
-    @patch("backends.urllib.request.urlopen")
+    @patch("core.backends.urllib.request.urlopen")
     async def test_separate_probe_timeout(self, urlopen):
         self.client.probe_timeout = 0.3
         urlopen.return_value.__enter__.return_value.status = 200
@@ -60,7 +60,7 @@ class ProbeTest(unittest.IsolatedAsyncioTestCase):
                 release.set()
                 await asyncio.shield(self.client._probe_future)
 
-    @patch("backends.urllib.request.urlopen")
+    @patch("core.backends.urllib.request.urlopen")
     async def test_probe_timeout(self, urlopen):
         urlopen.side_effect = TimeoutError()
 

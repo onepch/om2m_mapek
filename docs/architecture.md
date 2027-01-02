@@ -12,7 +12,7 @@ Vector diagram: [architecture.svg](architecture.svg)
 flowchart LR
     subgraph Docker["Docker Container (network_mode: none, 127.0.0.1)"]
         subgraph Py["Python Control & Monitoring (run_cse.py / run_experiment.py)"]
-            W["workload.py\nPoisson arrivals (low / high)"]
+            W["core/workload.py\nPoisson arrivals (low / high)"]
             C["QoSController\nL0 / L1 / L2"]
             RF["RFAdvisor\n(random_forest_model.joblib, ro)"]
             M["QoSMonitor (5 s window CIN RTT/SR)\n+ /proc/mn_pid (real CPU/RAM)"]
@@ -21,7 +21,7 @@ flowchart LR
             M --> C
         end
 
-        subgraph Sim["Simulated Capacity & Network Delay (backends.py / config.py)"]
+        subgraph Sim["Simulated Capacity & Network Delay (core/backends.py / core/config.py)"]
             CL["Local CapacityModel\nworkers=4, service=40 ms, queue=200\n→ Simulated local CPU"]
             ND["CLOUD_NET_DELAY\n80 ms"] --> CC["Cloud CapacityModel\nworkers=32, service=40 ms, queue=200\n→ Simulated cloud CPU"]
             POOL["OM2MClient POST ThreadPool\nshared (64) / split (32+32)"]
@@ -51,7 +51,7 @@ flowchart LR
 
 | Aspect | GET Health Probe (Control Plane) | CIN Write RTT (Data Plane) |
 |---|---|---|
-| Entry points | `OM2MClient.probe()` (`backends.py`, `run_experiment.py` `collect_probes`) | `OM2MClient.write_detail()` (`run_experiment.py` `serve` / `send`) |
+| Entry points | `OM2MClient.probe()` (`core/backends.py`, `run_experiment.py` `collect_probes`) | `OM2MClient.write_detail()` (`run_experiment.py` `serve` / `send`) |
 | HTTP request | `GET /~/{cse_id}/{cse_name}` | `POST /~/{cse_id}/{cse_name}/LOADTEST/{low\|high}` (`Content-Type: application/xml;ty=4`, `<m2m:cin>`) |
 | Timeout | `probe_timeout = 0.3 s` | `request_timeout = 5.0 s` |
 | Execution path | Runs on the default asyncio executor; **bypasses** `CapacityModel` and `CLOUD_NET_DELAY` | Passes through `CLOUD_NET_DELAY` (for cloud), `CapacityModel`, and the POST `ThreadPoolExecutor` (`shared` or `split`) |
@@ -70,7 +70,7 @@ Before shutting down the CSEs at the end of each `om2m` run, `run_experiment.py`
 * `http_201_counts`: total `HTTP 201 Created` responses recorded in `requests.csv` for `local` and `cloud` routes.
 * `cse_snapshots.local` and `cse_snapshots.cloud`:
   * `cse_children`: child resources returned by `CSEBase?rcn=5` (such as the `mn-cse` remote CSE registration on IN-CSE and the `LOADTEST` `AE`).
-  * `containers.low` and `containers.high`: container resource ID (`ri`), current instance count (`cni`, bounded by `mni=1000`), and the latest `<m2m:cin>` retrieved via `/la` (`ri`, `ct`, `con`, and raw XML).
+  * `containers.low` and `containers.high`: container resource ID (`ri`), current instance count (`cni`, bounded by `mni=10000`), and the latest `<m2m:cin>` retrieved via `/la` (`ri`, `ct`, `con`, and raw XML).
 
 ### Manual Verification Commands
 

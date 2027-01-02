@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import Mock
 
-from backends import OM2MClient
+from core.backends import OM2MClient
 
 
 class RetentionTest(unittest.TestCase):

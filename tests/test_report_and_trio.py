@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from backends import OM2MClient
+from core.backends import OM2MClient
 import dashboard
 import report
 import run_cse

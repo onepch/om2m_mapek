@@ -7,18 +7,18 @@ import sys
 import os
 from pathlib import Path
 
-import config as C
-from backends import CapacityModel, OM2MClient
-from controller import Controller
-from qos_controller import QoSController
-from workload import build_schedule, total_duration
+from core import config as C
+from core.backends import CapacityModel, OM2MClient
+from core.controller import Controller
+from core.qos_controller import QoSController
+from core.workload import build_schedule, total_duration
 import time
 from concurrent.futures import ThreadPoolExecutor
 from time import perf_counter
-from monitor import QoSMonitor, process_ram_mb
+from core.monitor import QoSMonitor, process_ram_mb
 import math
 from shadow.online_shadow import OnlineShadow, SHADOW_FIELDS
-from rf_advisor import RFAdvisor
+from core.rf_advisor import RFAdvisor
 
 class VirtualClockLoop(asyncio.SelectorEventLoop):
     """虛擬時鐘：需要等待時直接把時間往前撥。
@@ -577,7 +577,7 @@ def main():
 
     shadow = None
     if args.shadow_model:
-        from author_rf import AuthorRF
+        from core.author_rf import AuthorRF
 
         model = AuthorRF(
             args.shadow_model, trust_model=args.trust_model,
@@ -591,7 +591,7 @@ def main():
     rf_decisions = []
 
     if args.mode == "mapek-ml":
-        from author_rf import AuthorRF
+        from core.author_rf import AuthorRF
 
         model = AuthorRF(
             args.rf_model,

@@ -7,8 +7,8 @@ import re
 import sys
 from pathlib import Path
 
-import config as C
-from report import (
+from core import config as C
+from reporting.metrics import (
     MODES,
     align_requests_to_samples,
     p95,

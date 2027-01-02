@@ -10,7 +10,7 @@ import unittest
 import urllib.error
 from unittest.mock import patch
 
-from backends import OM2MClient
+from core.backends import OM2MClient
 from diagnose import (
     _discover_run_dirs,
     build_diagnostics_payload,
@@ -36,7 +36,7 @@ class HttpDiagnosticsTest(unittest.IsolatedAsyncioTestCase):
     def tearDown(self):
         self.executor.shutdown(wait=True)
 
-    @patch("backends.urllib.request.urlopen")
+    @patch("core.backends.urllib.request.urlopen")
     async def test_write_detail_records_timing_and_status(self, urlopen):
         response = urlopen.return_value.__enter__.return_value
         response.status = 201
@@ -49,7 +49,7 @@ class HttpDiagnosticsTest(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(result["http_ms"], 0.0)
         self.assertEqual(trace["http_status"], 201)
 
-    @patch("backends.urllib.request.urlopen")
+    @patch("core.backends.urllib.request.urlopen")
     async def test_write_detail_classifies_http_and_timeout_errors(self, urlopen):
         http_err = urllib.error.HTTPError(
             self.client.root, 500, "Internal Error", {}, None

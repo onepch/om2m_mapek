@@ -76,4 +76,3 @@ class QoSMonitor:
             "success_rate_pct": success_rate,
             "throughput_rps": throughput,
         }
-

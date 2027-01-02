@@ -8,11 +8,11 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-import config as C
-from controller import Controller
+from core import config as C
+from core.controller import Controller
 from diagnose import build_diagnostics_payload, inspect_rf_decisions, write_diagnostics_html
-from feature_adapter import RF_FEATURES
-from qos_controller import QoSController
+from core.feature_adapter import RF_FEATURES
+from core.qos_controller import QoSController
 import report
 import run_cse
 import run_experiment as runner

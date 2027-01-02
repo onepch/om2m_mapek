@@ -4,7 +4,7 @@ import argparse
 import csv
 from pathlib import Path
 
-from feature_adapter import (RF_FEATURES, prepare_metrics, build_features,)
+from core.feature_adapter import (RF_FEATURES, prepare_metrics, build_features,)
 
 def replay(sample_path, out_path, model, cores, memory, score):
     required = {
@@ -74,7 +74,7 @@ def main():
     if args.cpu_cores <= 0 or args.ram_mb <= 0:
         parser.error("Resource capacity must be positive")
 
-    from author_rf import AuthorRF
+    from core.author_rf import AuthorRF
 
     model = AuthorRF(args.model, trust_model=args.trust_model)
     path = Path(args.out)

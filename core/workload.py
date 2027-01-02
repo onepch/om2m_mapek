@@ -1,7 +1,7 @@
 """用固定亂數種子產生請求時間表，讓各模式收到完全相同的負載。"""
 import random
 
-from config import PHASES
+from core.config import PHASES
 
 
 def build_schedule(seed):

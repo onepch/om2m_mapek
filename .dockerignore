@@ -1,6 +1,10 @@
 **
 !requirements-ml.txt
 !*.py
+!core/
+!core/*.py
+!reporting/
+!reporting/*.py
 !shadow/
 !shadow/*.py
 !docker/

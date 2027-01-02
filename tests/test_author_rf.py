@@ -1,8 +1,8 @@
 import unittest
 from pathlib import Path
 
-from author_rf import AuthorRF
-from feature_adapter import RF_FEATURES
+from core.author_rf import AuthorRF
+from core.feature_adapter import RF_FEATURES
 
 
 MODEL_PATH = Path("models/random_forest_model.joblib")

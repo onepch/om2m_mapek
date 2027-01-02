@@ -1,6 +1,6 @@
 import unittest
 
-from feature_adapter import (
+from core.feature_adapter import (
     RF_FEATURES,
     normalize_cpu,
     normalize_ram,

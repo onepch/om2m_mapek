@@ -3,9 +3,9 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from author_rf import AuthorRF
-from qos_controller import QoSController
-from rf_advisor import RFAdvisor
+from core.author_rf import AuthorRF
+from core.qos_controller import QoSController
+from core.rf_advisor import RFAdvisor
 
 
 MODEL_PATH = Path("models/random_forest_model.joblib")

@@ -26,7 +26,7 @@
   <rect x="44" y="114" width="275" height="230" rx="10" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.8"/>
   <text x="181" y="138" text-anchor="middle" font-size="14" font-weight="700" fill="#1e3a8a">Python Workload &amp; Control Plane</text>
   <rect x="60" y="152" width="243" height="52" rx="7" fill="#ffffff" stroke="#93c5fd"/>
-  <text x="181" y="172" text-anchor="middle" font-size="12" font-weight="600" fill="#0f172a">workload.py (Poisson arrivals)</text>
+  <text x="181" y="172" text-anchor="middle" font-size="12" font-weight="600" fill="#0f172a">core/workload.py (Poisson arrivals)</text>
   <text x="181" y="191" text-anchor="middle" font-size="11" fill="#475569">low / high priority requests (8,863 / seed=1)</text>
 
   <rect x="60" y="216" width="243" height="64" rx="7" fill="#ffffff" stroke="#93c5fd"/>
@@ -82,8 +82,8 @@
   <text x="780" y="192" font-size="11.5" font-weight="700" fill="#1e293b">OM2M Resource Tree (starts first, dbReset=true)</text>
   <text x="784" y="212" font-size="11" font-family="monospace" fill="#334155">├─ &lt;CSR&gt; mn-cse (remote CSE reg.)</text>
   <text x="784" y="230" font-size="11" font-family="monospace" fill="#334155">└─ &lt;AE&gt; LOADTEST</text>
-  <text x="784" y="248" font-size="11" font-family="monospace" fill="#334155">   ├─ &lt;CNT&gt; low (mni=1000) → &lt;CIN&gt;</text>
-  <text x="784" y="266" font-size="11" font-family="monospace" fill="#334155">   └─ &lt;CNT&gt; high (mni=1000) → &lt;CIN&gt;</text>
+  <text x="784" y="248" font-size="11" font-family="monospace" fill="#334155">   ├─ &lt;CNT&gt; low (mni=10000) → &lt;CIN&gt;</text>
+  <text x="784" y="266" font-size="11" font-family="monospace" fill="#334155">   └─ &lt;CNT&gt; high (mni=10000) → &lt;CIN&gt;</text>
   <text x="784" y="282" font-size="10" fill="#64748b">Snapshot: GET .../LOADTEST/{low,high}/la</text>
 
   <rect x="748" y="324" width="324" height="190" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="2"/>
@@ -92,8 +92,8 @@
   <rect x="768" y="382" width="284" height="116" rx="7" fill="#ffffff" stroke="#93c5fd"/>
   <text x="780" y="402" font-size="11.5" font-weight="700" fill="#1e293b">OM2M Resource Tree (remoteCse → 127.0.0.1:8080)</text>
   <text x="784" y="422" font-size="11" font-family="monospace" fill="#334155">└─ &lt;AE&gt; LOADTEST</text>
-  <text x="784" y="440" font-size="11" font-family="monospace" fill="#334155">   ├─ &lt;CNT&gt; low (mni=1000) → &lt;CIN&gt;</text>
-  <text x="784" y="458" font-size="11" font-family="monospace" fill="#334155">   └─ &lt;CNT&gt; high (mni=1000) → &lt;CIN&gt;</text>
+  <text x="784" y="440" font-size="11" font-family="monospace" fill="#334155">   ├─ &lt;CNT&gt; low (mni=10000) → &lt;CIN&gt;</text>
+  <text x="784" y="458" font-size="11" font-family="monospace" fill="#334155">   └─ &lt;CNT&gt; high (mni=10000) → &lt;CIN&gt;</text>
   <text x="784" y="482" font-size="10" fill="#64748b">Saved to om2m_evidence.json (cni &amp; latest CIN)</text>
 
   <!-- Bottom Probe & Output legend bar -->

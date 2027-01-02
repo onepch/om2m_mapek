@@ -7,7 +7,7 @@ import joblib
 import pandas as pd
 from sklearn.ensemble import RandomForestClassifier
 
-from feature_adapter import RF_FEATURES, validate_features
+from core.feature_adapter import RF_FEATURES, validate_features
 
 
 class AuthorRF:

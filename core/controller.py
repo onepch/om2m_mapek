@@ -1,7 +1,7 @@
 """規則式 MAPE-K。等級：0=保持本地、1=部分卸載、2=完全遷移。"""
 from collections import deque
 
-import config as C
+from core import config as C
 
 
 class Controller:

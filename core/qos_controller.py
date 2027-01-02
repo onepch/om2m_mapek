@@ -2,9 +2,9 @@
 import asyncio
 from collections import deque
 
-import config as C
-from controller import Controller
-from feature_adapter import normalize_cpu, normalize_ram, prepare_metrics
+from core import config as C
+from core.controller import Controller
+from core.feature_adapter import normalize_cpu, normalize_ram, prepare_metrics
 
 
 class QoSController(Controller):

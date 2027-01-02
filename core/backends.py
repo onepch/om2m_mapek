@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 import xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape
 
-import config as C
+from core import config as C
 
 NS = 'xmlns:m2m="http://www.onem2m.org/xml/protocols"'
 

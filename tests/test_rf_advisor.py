@@ -1,6 +1,6 @@
 import unittest
 
-from rf_advisor import RFAdvisor
+from core.rf_advisor import RFAdvisor
 
 
 class FakeRF:

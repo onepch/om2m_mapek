@@ -1,8 +1,8 @@
 import unittest
 
-import config as C
-from controller import Controller
-from qos_controller import QoSController
+from core import config as C
+from core.controller import Controller
+from core.qos_controller import QoSController
 
 
 class FakeAdvisor:

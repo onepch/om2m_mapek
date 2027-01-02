@@ -8,28 +8,38 @@ A MAPE-K-based traffic offloading system for Eclipse OM2M. When the local MN-CSE
 
 ```text
 .
-├── config.py             # Experiment configuration
-├── workload.py           # Workload generation
-├── backends.py           # Simulation and OM2M backends
-├── monitor.py            # QoS and resource monitoring
-├── controller.py         # Rule-based MAPE-K control
-├── qos_controller.py     # QoS-based control
-├── author_rf.py          # Pretrained RF model loading
-├── feature_adapter.py    # RF feature conversion
-├── rf_advisor.py         # RF-assisted decision making
-├── run_experiment.py     # Main experiment script
-├── run_cse.py            # Automated CSE lifecycle management
-├── report.py             # Experiment summaries and plots
-├── dashboard.py          # Interactive visualization
-├── diagnose.py           # HTTP bottleneck and RF decision diagnostics
-├── Dockerfile            # Python 3.10 and Java 8 runtime
-├── compose.yaml          # Experiment service and bind mounts
-├── docker/               # Container startup scripts
-├── models/               # Model documentation and storage
-├── shadow/               # Offline and online shadow evaluation
-├── tests/                # Unit tests
-├── requirements-ml.txt   # Python dependencies
-└── README.md             # Project documentation
+├── run_cse.py              # Automated CSE lifecycle management
+├── run_experiment.py       # Main experiment script
+├── report.py               # Experiment summaries and plots
+├── dashboard.py            # Interactive visualization
+├── diagnose.py             # HTTP bottleneck and RF decision diagnostics
+├── core/                   # Internal experiment implementation
+│   ├── __init__.py
+│   ├── config.py           # Experiment configuration
+│   ├── workload.py         # Workload generation
+│   ├── backends.py         # Simulation and OM2M backends
+│   ├── monitor.py          # QoS and resource monitoring
+│   ├── controller.py       # Rule-based MAPE-K control
+│   ├── qos_controller.py   # QoS-based control
+│   ├── author_rf.py        # Pretrained RF model loading
+│   ├── feature_adapter.py  # RF feature conversion
+│   └── rf_advisor.py       # RF-assisted decision making
+├── reporting/              # Shared metrics and batch aggregation
+│   ├── __init__.py
+│   ├── metrics.py          # Data loading, consistency checks and metrics
+│   └── batch.py            # Multi-seed summaries
+├── templates/              # Dashboard and diagnostics HTML templates
+├── docker/                 # Container startup scripts
+├── docs/                   # Architecture documentation
+├── models/                 # Model documentation and storage
+├── shadow/                 # Offline and online shadow evaluation
+├── tests/                  # Unit tests
+├── .dockerignore
+├── .gitignore
+├── Dockerfile              # Python 3.10 and Java 8 runtime
+├── compose.yaml            # Experiment service and bind mounts
+├── requirements-ml.txt     # Python dependencies
+└── README.md               # Project documentation
 ```
 
 ---
@@ -74,7 +84,7 @@ bash docker/run.sh trio --seeds 10 11 12 --order rotate \
 
 For the sensitivity run, change only the two RTT thresholds to 500 and 1500 ms. Keep the HTTP timeout at 5 seconds. Compare the batches separately.
 
-Each container retains up to 10,000 content instances (`MNI` in `config.py`). Before sending traffic, the runner checks the high and low containers on both CSEs. A mismatch stops the run without changing existing limits.
+Each container retains up to 10,000 content instances (`MNI` in `core/config.py`). Before sending traffic, the runner checks the high and low containers on both CSEs. A mismatch stops the run without changing existing limits.
 
 ### Local setup without Docker
 
