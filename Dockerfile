@@ -10,6 +10,7 @@ RUN java -version && python -m pip install --no-cache-dir -r requirements-ml.txt
     && python -c "import sklearn, pandas, matplotlib.pyplot"
 RUN --mount=type=bind,source=docker,target=/build python /build/prepare.py om2m
 COPY *.py ./
+COPY templates/ ./templates/
 COPY shadow/*.py ./shadow/
 COPY docker/entrypoint.sh /app/docker/entrypoint.sh
 RUN sed -i 's/\r$//' /app/docker/entrypoint.sh
