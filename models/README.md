@@ -52,10 +52,10 @@ Model loading has been verified, and the input feature names, feature order, and
 
 Some feature preprocessing methods and numerical scales remain unconfirmed. Successful model loading does not establish prediction accuracy in this project's environment.
 
-Tree threshold inspection (`diagnose.py --model ... --trust-model`) confirms why the pretrained model outputs class `2` under out-of-distribution OM2M inputs:
+Tree threshold inspection (`diagnose.py --model ... --trust-model`) identifies distribution differences that may contribute to the pretrained model's tendency to output class `2` in our OM2M experiments:
 
 - `timestamp` holds `44.8%` feature importance, with all 3,769 tree splits confined to a ~1,088-second window on `2024-08-17 18:41:04–18:59:12 UTC` (`1723920064`–`1723921152`), so real wall-clock timestamps fall above every split threshold.
 - `symptom_encoded` holds `17.0%` importance (`0.5` / `1.5` splits) and is fixed to `1` during runs because dynamic encoding is unconfirmed.
 - `ram` splits lie in `83.6%`–`96.4%` and `throughput` splits in `0.27`–`1.20 req/s`, whereas OM2M runs observe MN-CSE process RAM around `6.5%`–`7.0%` of host memory and `35`–`200 req/s`.
 
-Following Option A, this repository keeps real wall-clock `timestamp` inputs intact (never spoofing 2024 timestamps to match training time leakage), diagnoses out-of-distribution behavior explicitly in `diagnose.py`, and provides opt-in safety guardrails (`--overload-floor` + `--recovery-policy rule`, or `--ml-guardrails` in `run_cse.py`) when mitigating unsafe RF predictions.
+This repository keeps real wall-clock `timestamp` inputs intact (never spoofing 2024 timestamps to match training time leakage), diagnoses out-of-distribution behavior explicitly in `diagnose.py`, and provides opt-in safety guardrails (`--overload-floor` + `--recovery-policy rule`, or `--ml-guardrails` in `run_cse.py`) when mitigating unsafe RF predictions.

@@ -8,40 +8,41 @@ A MAPE-K-based traffic offloading system for Eclipse OM2M. When the local MN-CSE
 
 ```text
 .
-├── run_cse.py              # Automated CSE lifecycle management
-├── run_experiment.py       # Main experiment script
-├── report.py               # Experiment summaries and plots
-├── dashboard.py            # Interactive visualization
-├── diagnose.py             # HTTP bottleneck and RF decision diagnostics
-├── core/                   # Internal experiment implementation
+├── run_cse.py                    # Automated OM2M experiment launcher
+├── run_experiment.py             # Main experiment script
+├── report.py                     # Experiment summaries and plots
+├── dashboard.py                  # Interactive visualization
+├── diagnose.py                   # HTTP bottleneck and RF decision diagnostics
+├── core/                         # Internal experiment implementation
 │   ├── __init__.py
-│   ├── config.py           # Experiment configuration
-│   ├── experiment_options.py # CLI options, validation and run naming
-│   ├── workload.py         # Workload generation
-│   ├── backends.py         # Simulation and OM2M backends
-│   ├── monitor.py          # QoS and resource monitoring
-│   ├── controller.py       # Rule-based MAPE-K control
-│   ├── qos_controller.py   # QoS-based control
-│   ├── author_rf.py        # Pretrained RF model loading
-│   ├── feature_adapter.py  # RF feature conversion
-│   └── rf_advisor.py       # RF-assisted decision making
-├── reporting/              # Shared metrics and batch aggregation
+│   ├── config.py                 # Experiment configuration
+│   ├── experiment_options.py     # CLI options, validation and run naming
+│   ├── cse.py                    # CSE lifecycle and readiness checks
+│   ├── workload.py               # Workload generation
+│   ├── backends.py               # Simulation and OM2M backends
+│   ├── monitor.py                # QoS and resource monitoring
+│   ├── controller.py             # Rule-based MAPE-K control
+│   ├── qos_controller.py         # QoS-based control
+│   ├── author_rf.py              # Pretrained RF model loading
+│   ├── feature_adapter.py        # RF feature conversion
+│   └── rf_advisor.py             # RF-assisted decision making
+├── reporting/                    # Result output, metrics and batch aggregation
 │   ├── __init__.py
-│   ├── metrics.py          # Data loading, consistency checks and metrics
-│   ├── batch.py            # Multi-seed summaries
-│   └── results.py          # Per-run CSV and JSON output
-├── templates/              # Dashboard and diagnostics HTML templates
-├── docker/                 # Container startup scripts
-├── docs/                   # Architecture documentation
-├── models/                 # Model documentation and storage
-├── shadow/                 # Offline and online shadow evaluation
-├── tests/                  # Unit tests
+│   ├── metrics.py                # Data loading, consistency checks and metrics
+│   ├── batch.py                  # Multi-seed summaries
+│   └── results.py                # Per-run CSV and JSON output
+├── templates/                    # Dashboard and diagnostics HTML templates
+├── docker/                       # Container startup scripts
+├── docs/                         # Architecture documentation
+├── models/                       # Model documentation and storage
+├── shadow/                       # Offline and online shadow evaluation
+├── tests/                        # Unit tests
 ├── .dockerignore
 ├── .gitignore
-├── Dockerfile              # Python 3.10 and Java 8 runtime
-├── compose.yaml            # Experiment service and bind mounts
-├── requirements-ml.txt     # Python dependencies
-└── README.md               # Project documentation
+├── Dockerfile                    # Python 3.10 and Java 8 runtime
+├── compose.yaml                  # Experiment service and bind mounts
+├── requirements-ml.txt           # Python dependencies
+└── README.md                     # Project documentation
 ```
 
 ---
@@ -90,7 +91,7 @@ Each container retains up to 10,000 content instances (`MNI` in `core/config.py`
 
 ### Local setup without Docker
 
-### 1. Prepare the environment
+#### 1. Prepare the environment
 
 - Ubuntu or WSL 2 with Bash
 - Python 3.10 and [uv](https://docs.astral.sh/uv/getting-started/installation/)
@@ -105,7 +106,7 @@ source .venv-ml/bin/activate
 uv pip install -r requirements-ml.txt matplotlib
 ```
 
-### 2. Run a simulation (optional)
+#### 2. Run a simulation (optional)
 
 No OM2M installation or pretrained model is required for these three modes.
 
@@ -128,7 +129,7 @@ python report.py results/sim_seed1_sp200ms
 
 Open `results/sim_seed1/dashboard.html` in a browser to view the simulation.
 
-### 3. Configure Eclipse OM2M
+#### 3. Configure Eclipse OM2M
 
 Install Java 8 and download the executable release of [Eclipse OM2M 1.4.1](https://download.eclipse.org/om2m/releases/1.4.1/eclipse-om2m-v1-4-1.zip). Extract it into a directory containing `in-cse/` and `mn-cse/`, each with `start.sh` and `configuration/config.ini`.
 
@@ -157,13 +158,13 @@ python run_cse.py --check
 
 Ports 8080 and 8282 must be free. Do not start the CSEs manually when using `run_cse.py`.
 
-### 4. Prepare the pretrained model
+#### 4. Prepare the pretrained model
 
 Download the RF model from [Hugging Face](https://huggingface.co/Youness35271/QoSModel) and save it as `models/random_forest_model.joblib`. Follow the [model verification instructions](models/README.md) to check its SHA-256 hash.
 
 Joblib files may execute arbitrary code when loaded. Use `--trust-model` only after verifying the model source and file integrity. This step is required only for ML experiments.
 
-### 5. Run OM2M experiments
+#### 5. Run OM2M experiments
 
 | Mode | Description |
 |---|---|
@@ -201,26 +202,26 @@ Compare all three modes (`baseline`, `mapek-qos`, `mapek-ml`) across multiple se
 python run_cse.py trio --seeds 1 2 3 --trust-model --cores 12 --ram-mb 8192 --pool-mode split --recovery-policy rule
 ```
 
-Key control and experiment flags (also supported in `bash docker/run.sh` and `run_experiment.py`):
+Key control and experiment flags for the automatic launcher (`run_cse.py` or `bash docker/run.sh`):
 
 - `--qos-normal-rtt-ms` / `--qos-critical-rtt-ms`: calibrated defaults are `500` / `1500` ms.
 - `--rule-cpu-cores` / `--rule-ram-mb`: optional container quota denominators used **only** by the QoS rules (`--cores` / `--ram-mb` still scale RF features so the pretrained model inputs stay consistent; if omitted, rules use host capacity).
-- `--overload-floor`: in `mapek-ml`, prevents the RF model from returning a level lower than the rule-triggered overload level (by default RF may override freely as in Stage 8).
+- `--overload-floor`: in `mapek-ml`, prevents the RF model from returning a level lower than the rule-triggered overload level (by default RF may override the rule-triggered level).
 - `--recovery-policy rule`: keeps rule-gated recovery in both `mapek-qos` and `mapek-ml`.
-- `--ml-guardrails` (in `run_cse.py`): Option A preset enabling both `--overload-floor` and `--recovery-policy rule` while preserving the original pretrained RF model and real `time.time()` timestamps for honest OOD diagnostics in `diagnose.py`.
+- `--ml-guardrails` (in `run_cse.py`): preset enabling both `--overload-floor` and `--recovery-policy rule` while preserving the original pretrained RF model and real `time.time()` timestamps for out-of-distribution diagnostics in `diagnose.py`.
 - `--order rotate|fixed` and `--seeds ...`: rotates mode execution order per seed in `trio` and writes `batch_summary.csv` via `report.py --batch`.
-- `--switch-penalty-ms` / `--tag` (and `--no-window`, `--no-hysteresis`, `--no-dwell` for `mapek`, `--overload-floor` for `mapek-ml`): opt-in switching delay, overload floor, and ablation switches automatically append suffixes (such as `_sp200ms`, `_nowin`, `_floor`) to `<backend>_seed<N>` so runs never overwrite defaults.
+- `--switch-penalty-ms` / `--tag` (and `--no-window`, `--no-hysteresis`, `--no-dwell` for `mapek`, `--overload-floor` for `mapek-ml`): opt-in switching delay, overload floor, and ablation switches automatically append suffixes (such as `_sp200ms`, `_nowin`, `_floor`) to `<backend>_seed<N>` to keep variants separate from the default output directory.
 
-Run `python run_cse.py --help` for additional options (all flags also work with `bash docker/run.sh`).
+Run `python run_cse.py --help` for additional options (all flags also work with `bash docker/run.sh`). For direct runs, use `python run_experiment.py --help`; it accepts individual modes and uses `--qos-cpu-cores` and `--mn-ram-mb` for the resource references instead of the launcher's `--cores` and `--ram-mb`. Batch execution, warm-up, CSE lifecycle management and `--ml-guardrails` belong to the automatic launcher.
 
-### 6. View the results
+#### 6. View the results
 
-Results are saved under `results/auto/YYYYMMDD-HHMMSS-seedN/`, with CSE logs in `logs/` and experiment data in `om2m_seedN/`. Each `run_cse.py` (or `docker/run.sh`) run automatically generates:
+Single-seed results are saved under `results/auto/YYYYMMDD-HHMMSS-seedN/`, with CSE logs in `logs/` and experiment data in `om2m_seedN/` (plus any variant suffix). Multi-seed runs use `results/auto/YYYYMMDD-HHMMSS-batch/`, with one experiment directory per seed and a combined `batch_summary.csv`. Each completed run automatically generates:
 
-- `compare.png`: comparison plots of P95 RTT, success rate, simulated CPU, and offload level.
+- `compare.png`: comparison plots of P95 RTT, success rate, local/cloud failure rates, simulated local CPU, and offload level.
 - `dashboard.html`: an interactive dashboard for replaying request routing, queue length, CPU usage, offload levels, P95 RTT, and failure rate over time (also supports combining results across runs).
 - `diagnostics.html`: an interactive diagnostics report from `diagnose.py` breaking down MN/IN HTTP executor queue time, HTTP processing time, failure reasons, and RF feature/decision comparisons (with sensitivity checks when `mapek-ml` runs with `--trust-model`).
-- `om2m_evidence.json`: captured from live MN-CSE and IN-CSE resource trees (`LOADTEST` containers and latest `<m2m:cin>`) right before shutdown.
+- `om2m_evidence.json` (within each mode directory): captured from live MN-CSE and IN-CSE resource trees (`LOADTEST` containers and latest `<m2m:cin>`) right before shutdown.
 
 See [docs/architecture.md](docs/architecture.md) and [docs/architecture.svg](docs/architecture.svg) for the single-container dual-CSE architecture diagram, GET probe vs CIN write RTT comparison, and verification commands.
 

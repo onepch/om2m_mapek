@@ -1,6 +1,9 @@
 """Command-line options and output naming for all experiment modes."""
 import argparse
 import math
+import os
+from contextlib import suppress
+from pathlib import Path
 import sys
 
 from . import config as C
@@ -204,3 +207,121 @@ def validate_args(parser, args):
 
     if args.backend == "sim" and args.mn_pid:
         parser.error("--mn-pid requires --backend om2m")
+
+
+PAIR = ("mapek-qos", "mapek-ml")
+TRIO = ("baseline", "mapek-qos", "mapek-ml")
+
+
+def ordered_modes(mode_arg, seed, order="rotate"):
+    """依模式與隨機種子決定執行順序；trio 預設依 seed 輪替三組順序。"""
+    if mode_arg == "trio":
+        if order == "fixed":
+            return TRIO
+        shift = (seed - 1) % len(TRIO)
+        return TRIO[shift:] + TRIO[:shift]
+    if mode_arg == "pair":
+        return PAIR
+    return (mode_arg,)
+
+
+def _default_cores():
+    if hasattr(os, "sched_getaffinity"):
+        return len(os.sched_getaffinity(0))
+    return os.cpu_count() or 1
+
+
+def _default_ram_mb():
+    if hasattr(os, "sysconf"):
+        with suppress(ValueError, OSError):
+            return os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // (1024**2)
+    return 8192
+
+
+def parse_cse_args(default_om2m_dir, description, argv=None):
+    """Parse automatic CSE runner options before touching the installation."""
+    parser = argparse.ArgumentParser(description=description)
+    parser.add_argument("mode", nargs="?", choices=["trio", "pair", "baseline", "naive", "mapek", *PAIR])
+    parser.add_argument("--check", action="store_true", help="只檢查路徑、設定與連接埠，不啟動 CSE")
+    parser.add_argument("--om2m-dir", type=Path, default=Path(os.getenv("OM2M_DIR") or default_om2m_dir),
+                        help="包含 in-cse 和 mn-cse 的目錄")
+    parser.add_argument("--seed", type=int, default=None, help="單次實驗隨機種子（預設 1）")
+    parser.add_argument("--seeds", type=int, nargs="+", default=None,
+                        help="連續執行多個隨機種子（建議 3–5 個，如 --seeds 1 2 3）")
+    parser.add_argument("--order", choices=["rotate", "fixed"], default="rotate",
+                        help="trio 模式各 seed 執行順序：依 seed 輪替或固定順序")
+    parser.add_argument("--startup-timeout", type=int, default=180, help="每個 CSE 最長等待秒數")
+    parser.add_argument("--warmup", type=int, default=0, help="兩邊就緒後額外等待秒數")
+    parser.add_argument("--request-timeout", type=float, default=5.0, help="端到端請求逾時秒數")
+    parser.add_argument("--probe-timeout", type=float, default=0.3, help="健康探測逾時秒數")
+    parser.add_argument("--cores", type=int, default=_default_cores())
+    parser.add_argument("--ram-mb", type=int, default=_default_ram_mb())
+    parser.add_argument("--rule-cpu-cores", type=int, default=None,
+                        help="僅供 QoS 規則使用的 CPU 配額（不影響 RF 特徵尺度）")
+    parser.add_argument("--rule-ram-mb", type=float, default=None,
+                        help="僅供 QoS 規則使用的記憶體配額 MiB（不影響 RF 特徵尺度）")
+    parser.add_argument("--qos-normal-rtt-ms", type=float, default=C.QOS_NORMAL_RTT_MS,
+                        help="QoS 正常 RTT 上限（ms）")
+    parser.add_argument("--qos-critical-rtt-ms", type=float, default=C.QOS_CRITICAL_RTT_MS,
+                        help="QoS 嚴重 RTT 門檻（ms）")
+    parser.add_argument("--overload-floor", action="store_true",
+                        help="mapek-ml 過載觸發時不允許 RF 降回低於規則觸發等級")
+    parser.add_argument("--ml-guardrails", action="store_true",
+                        help="方案 A 保護模式：同時啟用 --overload-floor 與 --recovery-policy rule")
+    parser.add_argument("--no-window", action="store_true",
+                        help="mapek 消融：停用多筆視窗投票")
+    parser.add_argument("--no-hysteresis", action="store_true",
+                        help="mapek 消融：停用遲滯帶")
+    parser.add_argument("--no-dwell", action="store_true",
+                        help="mapek 消融：停用最短停留時間")
+    parser.add_argument("--switch-penalty-ms", type=float, default=0.0,
+                        help="切換等級後 1 秒內額外加入的穩定延遲（ms）")
+    parser.add_argument("--tag", default=None,
+                        help="附加在 om2m_seed<N> 資料夾名稱後的識別字尾")
+    parser.add_argument("--trust-model", action="store_true", help="確認信任模型來源")
+    parser.add_argument("--recovery-policy", choices=["original", "rule"], default="original")
+    parser.add_argument("--pool-mode", choices=["shared", "split"], default="shared",
+                        help="共用或平分 MN/IN POST 執行緒池")
+    parser.add_argument("--pool-workers", type=int, default=64,
+                        help="MN 與 IN 的 POST 總執行緒數")
+    args = parser.parse_args(argv)
+    if not args.mode and not args.check:
+        parser.error("請指定實驗模式，或使用 --check 檢查設定")
+    if args.seed is not None and args.seeds is not None:
+        parser.error("--seed 與 --seeds 請擇一使用")
+    seeds = list(args.seeds) if args.seeds is not None else [1 if args.seed is None else args.seed]
+    if len(set(seeds)) != len(seeds):
+        parser.error("--seeds 不可包含重複的種子")
+    base_modes = TRIO if args.mode == "trio" else (PAIR if args.mode == "pair" else (args.mode,))
+    if args.cores <= 0 or args.ram_mb <= 0 or args.warmup < 0:
+        parser.error("核心數、記憶體須為正數，暖機秒數不可為負")
+    if not math.isfinite(args.request_timeout) or args.request_timeout <= 0:
+        parser.error("--request-timeout 必須為有限正數")
+    if not math.isfinite(args.probe_timeout) or args.probe_timeout <= 0:
+        parser.error("--probe-timeout 必須為有限正數")
+    if (not math.isfinite(args.qos_normal_rtt_ms)
+            or not math.isfinite(args.qos_critical_rtt_ms)
+            or not 0 < args.qos_normal_rtt_ms < args.qos_critical_rtt_ms):
+        parser.error("QoS RTT 門檻須滿足 0 < normal < critical")
+    if args.rule_cpu_cores is not None and args.rule_cpu_cores <= 0:
+        parser.error("--rule-cpu-cores 必須為正整數")
+    if args.rule_ram_mb is not None and (not math.isfinite(args.rule_ram_mb) or args.rule_ram_mb <= 0):
+        parser.error("--rule-ram-mb 必須為有限正數")
+    if not math.isfinite(args.switch_penalty_ms) or args.switch_penalty_ms < 0:
+        parser.error("--switch-penalty-ms 必須為非負有限數")
+    if (args.no_window or args.no_hysteresis or args.no_dwell) and base_modes != ("mapek",):
+        parser.error("--no-window、--no-hysteresis、--no-dwell 僅支援單跑 mapek")
+    if args.ml_guardrails:
+        if "mapek-ml" not in base_modes:
+            parser.error("--ml-guardrails 僅適用於含 mapek-ml 的實驗")
+        args.overload_floor = True
+        args.recovery_policy = "rule"
+    if args.overload_floor and "mapek-ml" not in base_modes:
+        parser.error("--overload-floor 僅適用於含 mapek-ml 的實驗")
+    if args.pool_workers <= 0:
+        parser.error("--pool-workers 必須是正整數")
+    if args.pool_mode == "split" and args.pool_workers < 2:
+        parser.error("--pool-mode split 至少需要 2 個執行緒")
+    if args.startup_timeout <= 0:
+        parser.error("--startup-timeout 必須是正整數")
+    return parser, args, seeds, base_modes
